@@ -68,6 +68,19 @@ static int build_chat_body(App *a, Buf *b, int *trimmed_out) {
     while (start < a->nmsg && a->msgs[start].role != ROLE_USER) {
         start++;
     }
+    if (start == a->nmsg) {
+        int i = a->nmsg;
+        while (i-- > 0) {
+            if (a->msgs[i].role == ROLE_USER) {
+                start = i;
+                break;
+            }
+        }
+    }
+    /* TODO(edge): a history with no ROLE_USER leaves start == nmsg and can
+     * serialize an empty/system-only body. Every shipped path adds a user
+     * first, so this is unreachable from the TUI; add a fail-closed guard if
+     * a non-TUI entry point can build such a history. */
     int trimmed = 0;
     for (int i = 0; i < start; i++) {
         Msg *m = &a->msgs[i];

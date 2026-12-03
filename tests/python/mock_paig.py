@@ -15,6 +15,7 @@ MODELS = [
     "mock/markdown",
     "mock/slow",
     "mock/huge",
+    "mock/edge",
     "mock/json200",
     "mock/slowerror",
     "mock/error",
@@ -118,6 +119,7 @@ CAPABILITIES = {
     },
 }
 CAPABILITIES["mock/tools-session"] = dict(CAPABILITIES["mock/tools-multi"])
+CAPABILITIES["mock/edge"] = dict(CAPABILITIES["mock/tools"])
 CAPABILITIES["mock/edit"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-create"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-overwrite"] = dict(CAPABILITIES["mock/tools-multi"])
@@ -156,6 +158,7 @@ WRITE_LONG_ARGS = os.environ.get(
 )
 TOOL_CONTRACT = {
     "mock/tools": [(TOOL_CALL_ID, TOOL_NAME)],
+    "mock/edge": [(TOOL_CALL_ID, TOOL_NAME)],
     "mock/tools-frag": [(TOOL_CALL_ID, TOOL_NAME)],
     "mock/edit": [(TOOL_CALL_ID, "edit")],
     "mock/write-create": [(TOOL_CALL_ID, "write")],
@@ -177,6 +180,7 @@ TOOL_CONTRACT = {
 # later two carry neither `index` nor `id`, so a client that only joins by
 # index or id sees three calls, not one. See tool_accum.c.
 TOOL_ARG_FRAGS = ['{"path":', '"/proj/', 'version.txt"}']
+EDGE_ARGS = '{"path":"README.md"}'
 
 
 def sse_frame(obj):
@@ -433,6 +437,84 @@ class Handler(BaseHTTPRequestHandler):
                 sse_frame(usage_obj(model)),
                 b"data: [DONE]\n\n",
             ]
+            payload = b"".join(frames)
+        elif model == "mock/edge":
+            try:
+                req = json.loads(body)
+            except (ValueError, TypeError):
+                req = {}
+            if os.environ.get("MOCK_TRACE"):
+                print(
+                    "EDGE title=%s msgs=%s"
+                    % (
+                        is_title_request(req),
+                        [
+                            (m.get("role"), (m.get("content") or "")[:40])
+                            for m in req.get("messages") or []
+                        ],
+                    ),
+                    flush=True,
+                )
+            if is_title_request(req):
+                frames = [
+                    sse_frame(chunk_obj(model, {"content": "mock chat title"})),
+                    sse_frame(chunk_obj(model, {}, "stop")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
+            else:
+                msgs = req.get("messages") or []
+                has_user = any(
+                    m.get("role") == "user" and m.get("content") == "first"
+                    for m in msgs
+                )
+                has_blob = any(
+                    m.get("role") == "assistant"
+                    and len(m.get("content") or "") > 1000
+                    for m in msgs
+                )
+                has_tool = any(m.get("role") == "tool" for m in msgs)
+                if has_user and has_blob and has_tool:
+                    frames = [
+                        sse_frame(chunk_obj(model, {"content": "edge ok"})),
+                        sse_frame(chunk_obj(model, {}, "stop")),
+                        sse_frame(usage_obj(model)),
+                        b"data: [DONE]\n\n",
+                    ]
+                elif has_user and not has_tool:
+                    frames = [
+                        sse_frame(
+                            chunk_obj(model, {"content": "x" * 210000})
+                        ),
+                        sse_frame(
+                            chunk_obj(
+                                model,
+                                {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": TOOL_CALL_ID,
+                                            "type": "function",
+                                            "function": {
+                                                "name": TOOL_NAME,
+                                                "arguments": EDGE_ARGS,
+                                            },
+                                        }
+                                    ]
+                                },
+                            )
+                        ),
+                        sse_frame(chunk_obj(model, {}, "tool_calls")),
+                        sse_frame(usage_obj(model)),
+                        b"data: [DONE]\n\n",
+                    ]
+                else:
+                    frames = [
+                        sse_frame(chunk_obj(model, {"content": "edge missing"})),
+                        sse_frame(chunk_obj(model, {}, "stop")),
+                        sse_frame(usage_obj(model)),
+                        b"data: [DONE]\n\n",
+                    ]
             payload = b"".join(frames)
         elif model in TOOL_CONTRACT:
             try:
@@ -699,7 +781,12 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         try:
-            if model in (
+            if model == "mock/edge":
+                # The 210 KB first answer is one SSE line; the generic
+                # CHUNKS loop below would take tens of seconds at 2 ms a
+                # slice, so send the edge payload in one chunk.
+                self._chunk(payload)
+            elif model in (
                 "mock/slow",
                 "mock/slowerror",
                 "mock/tools-think-slow",
@@ -734,6 +821,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = req.get("model", "")
         stream = bool(req.get("stream"))
+        if os.environ.get("MOCK_TRACE"):
+            print(
+                "POST model=%s stream=%s bytes=%d" % (model, stream, len(raw)),
+                flush=True,
+            )
 
         if not stream and is_title_request(req):
             with TITLE_LOCK:

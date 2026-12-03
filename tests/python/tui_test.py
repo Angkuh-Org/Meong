@@ -505,6 +505,22 @@ def main():
     finally:
         s.close()
 
+    s = Session(["--url", URL, "--model", "mock/edge", "--no-mouse"])
+    try:
+        if not s.wait_for("ask anything"):
+            fail("edge chat screen never appeared", s)
+        s.send(b"first\r")
+        if not s.wait_for("edge ok", 30):
+            fail("trim edge lost the user turn after a huge tool round", s)
+        s.send(b"/quit\r")
+        if not s.wait_exit(6):
+            fail("edge TUI did not exit", s)
+        if s.status != 0:
+            fail(f"edge TUI exit status {s.status >> 8}", s)
+        print("ok - tui trim keeps the user turn after a huge tool round")
+    finally:
+        s.close()
+
     s = Session(["--url", URL, "--model", "mock/plain", "--no-mouse"])
     try:
         if not s.wait_for("ask anything"):
