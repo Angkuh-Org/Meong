@@ -184,6 +184,8 @@ typedef struct {
     int tool_call_pos;
     int tool_pending;
     int tool_call_approved;
+    int tool_overflow;
+    unsigned tool_over_mask;
     int stream_cause;
     int perm_sel;
     int perm_btn_y;

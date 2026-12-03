@@ -40,10 +40,16 @@ MODELS = [
     "mock/write-long",
     "mock/failcall",
     "mock/ninecalls",
+    "mock/ninecallsfrag",
     "mock/ask2",
     "mock/deny2",
     "mock/args",
     "mock/badindex",
+    "mock/tools8sum",
+    "mock/tools8cap",
+    "mock/retrycap",
+    "mock/capwrite",
+    "mock/ask8",
 ]
 FLAKY = {}
 FLAKY_LOCK = threading.Lock()
@@ -136,10 +142,16 @@ CAPABILITIES["mock/write-long"] = dict(CAPABILITIES["mock/tools-multi"])
 for _m in (
     "mock/failcall",
     "mock/ninecalls",
+    "mock/ninecallsfrag",
     "mock/ask2",
     "mock/deny2",
     "mock/args",
     "mock/badindex",
+    "mock/tools8sum",
+    "mock/tools8cap",
+    "mock/retrycap",
+    "mock/capwrite",
+    "mock/ask8",
 ):
     CAPABILITIES[_m] = dict(CAPABILITIES["mock/tools-multi"])
 CHUNKS = [3, 11, 1, 7, 19, 5, 13, 2]
@@ -195,14 +207,25 @@ TOOL_CONTRACT = {
     # Settlement cases: the follow-up body must pair every stored call.
     "mock/failcall": [("f0", TOOL_NAME), ("f1", TOOL_NAME)],
     "mock/ninecalls": [("c%d" % i, TOOL_NAME) for i in range(8)],
+    "mock/ninecallsfrag": [("c%d" % i, TOOL_NAME) for i in range(8)],
     "mock/ask2": [("a0", TOOL_NAME), ("a1", "write")],
     "mock/deny2": [("a0", TOOL_NAME), ("a1", "write")],
     "mock/args": [("g0", TOOL_NAME)],
     "mock/badindex": [("i0", TOOL_NAME)],
 }
+# These cases build a fresh r1..r8 history per round, so the strict table
+# above cannot name every id; pairing is checked structurally instead.
+PAIRING_ONLY = {
+    "mock/tools8sum",
+    "mock/tools8cap",
+    "mock/retrycap",
+    "mock/capwrite",
+    "mock/ask8",
+}
 TOOL_CASES = (
     "mock/failcall",
     "mock/ninecalls",
+    "mock/ninecallsfrag",
     "mock/ask2",
     "mock/deny2",
     "mock/args",
@@ -211,11 +234,100 @@ TOOL_CASES = (
 TOOL_CASE_DONE = {
     "mock/failcall": "fail done",
     "mock/ninecalls": "nine done",
+    "mock/ninecallsfrag": "nine done",
     "mock/ask2": "ask done",
     "mock/deny2": "deny done",
     "mock/args": "args done",
     "mock/badindex": "badindex done",
 }
+# C1 loop cases are content-driven, so /retry can restart the same turn from
+# zero results without a per-model request counter.
+C1_CASES = (
+    "mock/tools8sum",
+    "mock/tools8cap",
+    "mock/retrycap",
+    "mock/capwrite",
+    "mock/ask8",
+)
+
+
+def c1_text_frames(model, text):
+    return [
+        sse_frame(chunk_obj(model, {"content": text})),
+        sse_frame(chunk_obj(model, {}, "stop")),
+        sse_frame(usage_obj(model)),
+        b"data: [DONE]\n\n",
+    ]
+
+
+def c1_read_frame(model, cid, path):
+    return sse_frame(
+        chunk_obj(
+            model,
+            {
+                "tool_calls": [
+                    tool_case_call(
+                        0, cid, TOOL_NAME, '{"path":"%s"}' % path
+                    )
+                ]
+            },
+        )
+    )
+
+
+def c1_tail(model):
+    return [
+        sse_frame(chunk_obj(model, {}, "tool_calls")),
+        sse_frame(usage_obj(model)),
+        b"data: [DONE]\n\n",
+    ]
+
+
+def c1_scene(model, body):
+    """Return (kind, arg) for one C1 chat request.
+
+    Rounds 1..7 each answer with one read; the request carrying the eighth
+    result gets the case's final response. Any request with a second user
+    message is the follow-up after the turn ended.
+    """
+    try:
+        req = json.loads(body)
+    except (ValueError, TypeError):
+        req = {}
+    msgs = req.get("messages") or []
+    users = [m.get("content") for m in msgs if m.get("role") == "user"]
+    results = [m for m in msgs if m.get("role") == "tool"]
+    if model == "mock/tools8sum":
+        if len(users) > 1:
+            return ("text", "second done")
+        if len(results) >= 8:
+            return ("text", "cap summary")
+        return ("read", len(results) + 1)
+    if model == "mock/tools8cap":
+        if len(users) > 1:
+            return ("text", "cap done")
+        if len(results) >= 8:
+            return ("read", 9)
+        return ("read", len(results) + 1)
+    if model == "mock/retrycap":
+        if len(users) > 1:
+            return ("text", "retry done")
+        if len(results) >= 8:
+            return ("read", 9)
+        return ("read", len(results) + 1)
+    if model == "mock/capwrite":
+        if len(users) > 1:
+            return ("text", "capwrite done")
+        if len(results) >= 8:
+            return ("write", 9)
+        return ("read", len(results) + 1)
+    if model == "mock/ask8":
+        if len(users) > 1:
+            return ("text", "ask8 done")
+        if len(results) >= 7:
+            return ("pair", 8)
+        return ("read", len(results) + 1)
+    raise SystemExit("unknown C1 case %r" % model)
 # mock/tools-frag ships TOOL_ARGS split into exactly these three deltas; the
 # later two carry neither `index` nor `id`, so a client that only joins by
 # index or id sees three calls, not one. See tool_accum.c.
@@ -299,6 +411,35 @@ def tool_result_error(req, model):
         m.get("role") == "assistant" and m.get("tool_calls") for m in msgs
     )
     if not got and not has_calls:
+        return None
+    if model in PAIRING_ONLY:
+        calls = [
+            c
+            for m in msgs
+            if m.get("role") == "assistant"
+            for c in m.get("tool_calls") or []
+        ]
+        if len(got) != len(calls):
+            return "expected %d tool messages, got %d" % (
+                len(calls),
+                len(got),
+            )
+        seen = {}
+        for m in got:
+            cid = m.get("tool_call_id")
+            if not cid or cid in seen:
+                return "tool result id %r is missing or duplicated" % (cid,)
+            if not m.get("content"):
+                return "tool result %r is empty" % (cid,)
+            seen[cid] = m
+        for c in calls:
+            cid = c.get("id")
+            name = (c.get("function") or {}).get("name")
+            m = seen.get(cid)
+            if m is None:
+                return "assistant call %r has no result" % (cid,)
+            if m.get("name") != name:
+                return "result name mismatch for %r" % (cid,)
         return None
     if len(got) != len(want):
         return "expected %d tool messages, got %d" % (len(want), len(got))
@@ -569,6 +710,59 @@ class Handler(BaseHTTPRequestHandler):
                         b"data: [DONE]\n\n",
                     ]
             payload = b"".join(frames)
+        elif model in C1_CASES:
+            kind, arg = c1_scene(model, body)
+            if kind == "text":
+                frames = c1_text_frames(model, arg)
+            elif kind == "read":
+                cid = "r%d" % arg
+                path = "round-1.txt" if arg == 9 else "round-%d.txt" % arg
+                frames = [c1_read_frame(model, cid, path)] + c1_tail(model)
+            elif kind == "write":
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        0,
+                                        "w9",
+                                        "write",
+                                        '{"path":"created.txt",'
+                                        '"content":"from mock\\n"}',
+                                    )
+                                ]
+                            },
+                        )
+                    )
+                ] + c1_tail(model)
+            else:  # pair: round 8 asks for a read and a write
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        0,
+                                        "a0",
+                                        TOOL_NAME,
+                                        '{"path":"round-8.txt"}',
+                                    ),
+                                    tool_case_call(
+                                        1,
+                                        "a1",
+                                        "write",
+                                        '{"path":"created.txt",'
+                                        '"content":"from mock\\n"}',
+                                    ),
+                                ]
+                            },
+                        )
+                    )
+                ] + c1_tail(model)
+            payload = b"".join(frames)
         elif model in TOOL_CASES:
             try:
                 req = json.loads(body)
@@ -644,6 +838,78 @@ class Handler(BaseHTTPRequestHandler):
                     sse_frame(usage_obj(model)),
                     b"data: [DONE]\n\n",
                 ]
+            elif model == "mock/ninecallsfrag":
+                # The 9th and 10th calls arrive as id/name plus two argument
+                # deltas each: the dropped count must stay 2, not 6.
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        i, "c%d" % i, TOOL_NAME,
+                                        '{"path":"version.txt"}',
+                                    )
+                                ]
+                            },
+                        )
+                    )
+                    for i in range(8)
+                ]
+                for i in (8, 9):
+                    frames.append(
+                        sse_frame(
+                            chunk_obj(
+                                model,
+                                {
+                                    "tool_calls": [
+                                        {
+                                            "index": i,
+                                            "id": "c%d" % i,
+                                            "type": "function",
+                                            "function": {"name": TOOL_NAME},
+                                        }
+                                    ]
+                                },
+                            )
+                        )
+                    )
+                    frames.append(
+                        sse_frame(
+                            chunk_obj(
+                                model,
+                                {
+                                    "tool_calls": [
+                                        {
+                                            "index": i,
+                                            "function": {
+                                                "arguments": '{"path":'
+                                            },
+                                        }
+                                    ]
+                                },
+                            )
+                        )
+                    )
+                    frames.append(
+                        sse_frame(
+                            chunk_obj(
+                                model,
+                                {
+                                    "tool_calls": [
+                                        {
+                                            "index": i,
+                                            "function": {
+                                                "arguments": '"version.txt"}'
+                                            },
+                                        }
+                                    ]
+                                },
+                            )
+                        )
+                    )
+                frames += c1_tail(model)
             elif model in ("mock/ask2", "mock/deny2"):
                 frames = [
                     sse_frame(

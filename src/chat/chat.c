@@ -192,24 +192,43 @@ static int build_chat_body(App *a, Buf *b, int *trimmed_out) {
     return 0;
 }
 
-/* One tool_accum_add() failure: name the real cause in the overlay and in the
- * settlement. A full table still aborts the response here; the final request
- * and the counted overflow refusal belong to the loop-cap change. */
-static void accum_failed(App *a, int r) {
+/* Map one tool_accum_add() failure: a full table is a refused call, not a
+ * broken stream; only an arguments/index cap fails the request. Count each
+ * dropped call once even when its arguments arrive as several deltas: an
+ * indexed overflow is keyed by index (indices 8..39 fit the mask); a named
+ * no-index call is one call; a nameless remainder is a continuation and is
+ * counted at most once. */
+static int accum_failed(App *a, int r, int has_index, int index,
+                        size_t name_len) {
+    if (r == TOOL_ACCUM_FULL) {
+        if (has_index && index >= TOOL_MAX_CALLS) {
+            int bit = index - TOOL_MAX_CALLS;
+            if (bit < 32) {
+                if (!(a->tool_over_mask & (1u << bit))) {
+                    a->tool_over_mask |= 1u << bit;
+                    a->tool_overflow++;
+                }
+            } else if (a->tool_overflow == 0) {
+                a->tool_overflow = 1;
+            }
+        } else if (!has_index && name_len > 0) {
+            a->tool_overflow++;
+        } else if (a->tool_overflow == 0) {
+            a->tool_overflow = 1;
+        }
+        return 0;
+    }
     if (r == TOOL_ACCUM_INDEX) {
         a->stream_cause = STREAM_CAUSE_INDEX;
         snprintf(a->stream_err, sizeof a->stream_err,
                  "tool call index is out of range");
-    } else if (r == TOOL_ACCUM_FULL) {
-        a->stream_cause = STREAM_CAUSE_CALLS;
-        snprintf(a->stream_err, sizeof a->stream_err, "%s",
-                 TOOL_CALL_CAP_TEXT);
     } else {
         a->stream_cause = STREAM_CAUSE_ARGS;
         snprintf(a->stream_err, sizeof a->stream_err,
                  "tool call arguments are too large");
     }
     a->stream_failed = 1;
+    return -1;
 }
 
 static void stream_apply(App *a, const JDelta *fd) {
@@ -265,8 +284,9 @@ static void stream_apply(App *a, const JDelta *fd) {
                                    a->stream_tool_name.p,
                                    a->stream_tool_name.len, a->stream_buf.p,
                                    a->stream_buf.len);
-            if (r != 0) {
-                accum_failed(a, r);
+            if (r != 0 &&
+                accum_failed(a, r, t->has_index, t->index,
+                             a->stream_tool_name.len) != 0) {
                 break;
             }
         }
@@ -323,8 +343,9 @@ static int parse_tool_calls(App *a, JDoc *d, int delta) {
         buf_free(&name);
         buf_free(&args);
         if (r != 0) {
-            accum_failed(a, r);
-            return -1;
+            if (accum_failed(a, r, has_idx, idx, name.len) != 0) {
+                return -1;
+            }
         }
     }
     return 0;
@@ -429,6 +450,8 @@ int start_generation(App *a) {
     a->gen_cached = 0;
     a->gen_has_cached = 0;
     tool_accum_reset(&a->tool_accum, strncmp(a->model, "cc/", 3) == 0);
+    a->tool_overflow = 0;
+    a->tool_over_mask = 0;
     a->stream_cause = STREAM_CAUSE_NONE;
     a->stream_err[0] = '\0';
     a->stream_failed = 0;
@@ -720,10 +743,13 @@ static int run_tool_calls(App *a, int msg_idx) {
     }
     a->tool_call_pos = 0;
     a->tool_msg_idx = -1;
-    if (a->tool_round >= 8) {
-        msg_add(a, ROLE_NOTE, "tool round limit reached");
-        return 1;
-    }
+    /* The eighth batch's results are followed by exactly one final
+     * generation. If that response carries calls, finish_generation()
+     * refuses them because tool_round is already 8.
+     * TODO(edge): the final request keeps `tools` and the same prefix. Add
+     * tool_choice:"none" and/or a wire-only instruction only after a live C1
+     * gate shows a route that ignores tool_choice (e.g. cc) still answers
+     * with calls; neither is measured yet. */
     if (start_generation(a) != 0) {
         return 0;
     }
@@ -950,8 +976,22 @@ int finish_generation(App *a, int ok) {
     }
     a->last_failed = 0;
     if (had_calls) {
+        int overflow = a->tool_overflow;
         if (a->tool_round >= 8) {
-            msg_add(a, ROLE_NOTE, "tool round limit reached");
+            settle_tool_calls(a, msg_idx, SETTLE_ROUND_CAP);
+            msg_add(a, ROLE_NOTE,
+                    "tool round limit reached; the final calls were not "
+                    "executed");
+            return 1;
+        }
+        if (overflow > 0) {
+            char note[96];
+            settle_tool_calls(a, msg_idx, SETTLE_CALL_CAP);
+            snprintf(note, sizeof note,
+                     "too many tool calls in one response; %d over the limit "
+                     "were dropped",
+                     overflow);
+            msg_add(a, ROLE_NOTE, note);
             return 1;
         }
         a->tool_round++;
