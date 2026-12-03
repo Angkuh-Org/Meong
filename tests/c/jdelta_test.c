@@ -7,6 +7,7 @@
 #include "chat/tool_accum.h"
 #include "json/json.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,7 +61,14 @@ static void slow_tools(const JDoc *d, int delta, ToolAccum *ta, int *failed) {
         if (item < 0) {
             break;
         }
-        int idx = jint(d, jget(d, item, "index"), -1);
+        /* Same presence rule as chat.c's parse_tool_calls(): a real integer
+         * index (negative included) is present; null/float/string is not. */
+        int itok = jget(d, item, "index");
+        long long i0 = jint(d, itok, 0);
+        long long i1 = jint(d, itok, 1);
+        int has_idx = itok >= 0 && jtype(d, itok) == J_PRIMITIVE &&
+                      i0 == i1 && i0 >= INT_MIN && i0 <= INT_MAX;
+        int idx = has_idx ? (int)i0 : -1;
         Buf id;
         Buf name;
         Buf args;
@@ -80,8 +88,8 @@ static void slow_tools(const JDoc *d, int delta, ToolAccum *ta, int *failed) {
         if (at >= 0 && jtype(d, at) == J_STRING) {
             jstring(d, at, &args);
         }
-        if (idx >= 0 || id.len > 0 || name.len > 0 || args.len > 0) {
-            int r = tool_accum_add(ta, idx >= 0, idx, id.p, id.len, name.p,
+        if (has_idx || id.len > 0 || name.len > 0 || args.len > 0) {
+            int r = tool_accum_add(ta, has_idx, idx, id.p, id.len, name.p,
                                    name.len, args.p, args.len);
             if (r != 0) {
                 *failed = 1;

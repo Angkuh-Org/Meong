@@ -38,11 +38,19 @@ MODELS = [
     "mock/write-overwrite",
     "mock/write-existing",
     "mock/write-long",
+    "mock/failcall",
+    "mock/ninecalls",
+    "mock/ask2",
+    "mock/deny2",
+    "mock/args",
+    "mock/badindex",
 ]
 FLAKY = {}
 FLAKY_LOCK = threading.Lock()
 TITLE_HITS = {"count": 0}
 TITLE_LOCK = threading.Lock()
+BODIES = []
+BODIES_LOCK = threading.Lock()
 CAPABILITIES = {
     "mock/effort": {
         "context_window": 131072,
@@ -125,6 +133,15 @@ CAPABILITIES["mock/write-create"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-overwrite"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-existing"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-long"] = dict(CAPABILITIES["mock/tools-multi"])
+for _m in (
+    "mock/failcall",
+    "mock/ninecalls",
+    "mock/ask2",
+    "mock/deny2",
+    "mock/args",
+    "mock/badindex",
+):
+    CAPABILITIES[_m] = dict(CAPABILITIES["mock/tools-multi"])
 CHUNKS = [3, 11, 1, 7, 19, 5, 13, 2]
 TOOL_CALL_ID = "call_1"
 TOOL_NAME = "read_file"
@@ -175,6 +192,29 @@ TOOL_CONTRACT = {
     ],
     "mock/tools-think": [(TOOL_CALL_ID, TOOL_NAME)],
     "mock/tools-think-slow": [(TOOL_CALL_ID, TOOL_NAME)],
+    # Settlement cases: the follow-up body must pair every stored call.
+    "mock/failcall": [("f0", TOOL_NAME), ("f1", TOOL_NAME)],
+    "mock/ninecalls": [("c%d" % i, TOOL_NAME) for i in range(8)],
+    "mock/ask2": [("a0", TOOL_NAME), ("a1", "write")],
+    "mock/deny2": [("a0", TOOL_NAME), ("a1", "write")],
+    "mock/args": [("g0", TOOL_NAME)],
+    "mock/badindex": [("i0", TOOL_NAME)],
+}
+TOOL_CASES = (
+    "mock/failcall",
+    "mock/ninecalls",
+    "mock/ask2",
+    "mock/deny2",
+    "mock/args",
+    "mock/badindex",
+)
+TOOL_CASE_DONE = {
+    "mock/failcall": "fail done",
+    "mock/ninecalls": "nine done",
+    "mock/ask2": "ask done",
+    "mock/deny2": "deny done",
+    "mock/args": "args done",
+    "mock/badindex": "badindex done",
 }
 # mock/tools-frag ships TOOL_ARGS split into exactly these three deltas; the
 # later two carry neither `index` nor `id`, so a client that only joins by
@@ -224,6 +264,15 @@ def usage_obj(model):
         "model": model,
         "choices": [],
         "usage": usage_dict(model),
+    }
+
+
+def tool_case_call(index, cid, name, args):
+    return {
+        "index": index,
+        "id": cid,
+        "type": "function",
+        "function": {"name": name, "arguments": args},
     }
 
 
@@ -290,6 +339,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") == "/stats":
             with TITLE_LOCK:
                 self._json(200, {"title_hits": TITLE_HITS["count"]})
+            return
+        if self.path.rstrip("/") == "/bodies":
+            with BODIES_LOCK:
+                self._json(200, {"bodies": list(BODIES)})
             return
         if self.path.rstrip("/") == "/v1/models":
             data = []
@@ -515,6 +568,176 @@ class Handler(BaseHTTPRequestHandler):
                         sse_frame(usage_obj(model)),
                         b"data: [DONE]\n\n",
                     ]
+            payload = b"".join(frames)
+        elif model in TOOL_CASES:
+            try:
+                req = json.loads(body)
+                answered = any(
+                    m.get("role") == "tool" for m in req.get("messages") or []
+                )
+            except (ValueError, TypeError):
+                answered = False
+            if answered:
+                frames = [
+                    sse_frame(
+                        chunk_obj(model, {"content": TOOL_CASE_DONE[model]})
+                    ),
+                    sse_frame(chunk_obj(model, {}, "stop")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
+            elif model == "mock/failcall":
+                # Two complete calls, then the request fails: both calls are
+                # unanswered and must settle with the request-failure text.
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        0, "f0", TOOL_NAME,
+                                        '{"path":"round-1.txt"}',
+                                    )
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        1, "f1", TOOL_NAME,
+                                        '{"path":"round-2.txt"}',
+                                    )
+                                ]
+                            },
+                        )
+                    ),
+                    b'data: {"error":{"message":"mock failure after calls"}}'
+                    b"\n\n",
+                    b"data: [DONE]\n\n",
+                ]
+            elif model == "mock/ninecalls":
+                # Ten calls in one response: the 9th and 10th are over the
+                # per-response cap; the 8 stored calls are settled.
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        i, "c%d" % i, TOOL_NAME,
+                                        '{"path":"version.txt"}',
+                                    )
+                                ]
+                            },
+                        )
+                    )
+                    for i in range(10)
+                ]
+                frames += [
+                    sse_frame(chunk_obj(model, {}, "tool_calls")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
+            elif model in ("mock/ask2", "mock/deny2"):
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        0, "a0", TOOL_NAME,
+                                        '{"path":"round-1.txt"}',
+                                    ),
+                                    tool_case_call(
+                                        1, "a1", "write",
+                                        '{"path":"created.txt",'
+                                        '"content":"from mock\\n"}',
+                                    ),
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(chunk_obj(model, {}, "tool_calls")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
+            elif model == "mock/args":
+                # The accumulated arguments pass the 64 KiB cap on the second
+                # fragment; the first fragment already claimed slot 0.
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        0, "g0", TOOL_NAME,
+                                        '{"path":"' + "x" * 40000,
+                                    )
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {
+                                            "arguments": "y" * 30000
+                                        },
+                                    }
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(chunk_obj(model, {}, "tool_calls")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
+            else:  # mock/badindex
+                # A valid call first, then a negative index: the stored call
+                # is settled, the malformed one is dropped before a slot.
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        0, "i0", TOOL_NAME,
+                                        '{"path":"version.txt"}',
+                                    )
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    tool_case_call(
+                                        -1, "i1", TOOL_NAME,
+                                        '{"path":"version.txt"}',
+                                    )
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(chunk_obj(model, {}, "tool_calls")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
             payload = b"".join(frames)
         elif model in TOOL_CONTRACT:
             try:
@@ -781,10 +1004,10 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         try:
-            if model == "mock/edge":
-                # The 210 KB first answer is one SSE line; the generic
-                # CHUNKS loop below would take tens of seconds at 2 ms a
-                # slice, so send the edge payload in one chunk.
+            if model in ("mock/edge", "mock/args"):
+                # The 210 KB first answer and the 70 KB argument cap case
+                # are one big SSE line each; the generic CHUNKS loop below
+                # would take tens of seconds at 2 ms a slice.
                 self._chunk(payload)
             elif model in (
                 "mock/slow",
@@ -821,6 +1044,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = req.get("model", "")
         stream = bool(req.get("stream"))
+        with BODIES_LOCK:
+            BODIES.append(
+                {
+                    "model": model,
+                    "stream": stream,
+                    "body": raw.decode("utf-8", "replace"),
+                }
+            )
         if os.environ.get("MOCK_TRACE"):
             print(
                 "POST model=%s stream=%s bytes=%d" % (model, stream, len(raw)),

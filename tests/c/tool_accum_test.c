@@ -303,10 +303,11 @@ static void test_overflow(void) {
     check(ta.ncalls == 0 && !ta.used[0],
           "overflow: failed whole call claims no slot");
     check(tool_accum_add(&ta, 1, TOOL_MAX_CALLS, "call_x", strlen("call_x"),
-                         "read_file", strlen("read_file"), "{}", 2) == -1,
+                         "read_file", strlen("read_file"), "{}", 2) ==
+              TOOL_ACCUM_FULL,
           "overflow: out-of-range index rejected");
     check(tool_accum_add(&ta, 1, -1, "call_x", strlen("call_x"), "read_file",
-                         strlen("read_file"), "{}", 2) == -1,
+                         strlen("read_file"), "{}", 2) == TOOL_ACCUM_INDEX,
           "overflow: negative index rejected");
 
     int filled = 1;
@@ -319,7 +320,7 @@ static void test_overflow(void) {
     check(filled && ta.ncalls == TOOL_MAX_CALLS,
           "overflow: every slot can be filled");
     check(tool_accum_add(&ta, 0, 0, NULL, 0, "read_file",
-                         strlen("read_file"), "{}", 2) == -1,
+                         strlen("read_file"), "{}", 2) == TOOL_ACCUM_FULL,
           "overflow: a ninth id-less call is rejected");
     check(ta.ncalls == TOOL_MAX_CALLS,
           "overflow: rejected ninth call leaves ncalls intact");

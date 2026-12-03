@@ -100,6 +100,7 @@ void msgs_clear(App *a) {
     perm_ask_clear(&a->perm_ask);
     a->tool_call_pos = 0;
     a->tool_msg_idx = -1;
+    a->stream_cause = STREAM_CAUSE_NONE;
     tool_accum_clear(&a->tool_accum);
     a->have_gen_stats = 0;
     a->last_failed = 0;

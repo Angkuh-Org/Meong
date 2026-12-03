@@ -49,6 +49,14 @@ enum {
     ERR_RETRY_MODELS,
 };
 
+/* Why the current stream failed; settlement names the cause, not the wire. */
+enum {
+    STREAM_CAUSE_NONE,
+    STREAM_CAUSE_ARGS,
+    STREAM_CAUSE_INDEX,
+    STREAM_CAUSE_CALLS,
+};
+
 /* ui/md.c owns the streaming markdown state hanging off Msg. */
 struct MdState;
 
@@ -176,6 +184,7 @@ typedef struct {
     int tool_call_pos;
     int tool_pending;
     int tool_call_approved;
+    int stream_cause;
     int perm_sel;
     int perm_btn_y;
     int perm_btn_x0[3];

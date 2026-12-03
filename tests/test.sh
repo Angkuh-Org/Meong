@@ -428,6 +428,38 @@ MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
     timeout 30 python3 tests/python/tui_test.py "$URL" || fail "tui pty test"
 CHECKS=$((CHECKS + 1))
 
+# Settlement causes: each scripted stream checks the exact wire text and the
+# pane row that a stopped tool round produces.
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case failcall \
+    || fail "tui failcall settlement"
+ok "tools: a failed request settles with the retry text"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case ninecalls \
+    || fail "tui ninecalls settlement"
+ok "tools: a 9th call settles with the call-cap text"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case ask2 \
+    || fail "tui ask2 settlement"
+ok "tools: cancel keeps a completed result and settles the pending call"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case deny2 \
+    || fail "tui deny2 settlement"
+ok "tools: a denied call stays a normal error result"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case args \
+    || fail "tui args settlement"
+ok "tools: an arguments-cap failure settles with the args-cap text"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case badindex \
+    || fail "tui badindex settlement"
+ok "tools: a negative index settles with the index text"
+
 if command -v tmux >/dev/null 2>&1; then
     BIN_ABS=$(readlink -f "$BIN")
     TMUX_SESS="Meong-gap-$$"
