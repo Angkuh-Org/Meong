@@ -138,9 +138,12 @@ Model state and cache paths: [`models.md`](models.md).
 
 ## Context and footer
 
-- Requests keep the newest ~200 KB of user/assistant text. Older turns are
-  dropped, replaced by a one-line system note, and the footer shows `trimmed`;
-  the visible transcript keeps everything until `/clear`.
+- Requests keep the newest ~200 KiB of user/assistant/tool text plus tool-call
+  arguments, ids and tool names. The system prompt and tools array are outside
+  that budget. Older turns are dropped, replaced by a one-line system note, and
+  the footer shows `trimmed`; the visible transcript keeps everything until
+  `/clear`. The newest user turn is kept whole even when it alone exceeds the
+  budget, so the model always sees the current task and its tool results.
 - The footer is two lines: the hint with `ctx N%` and `cache N%` on the first,
   the full model id on the second. Clicking the model opens the capability
   card, same as `f2`. `cache -` means the gateway omitted
