@@ -60,7 +60,8 @@ size_t preview_sanitize_line(const char *s, size_t n, char *out, size_t cap,
 size_t preview_control_count(const char *s, size_t n);
 
 char *read_file(const char *path, size_t *len_out);
-int write_file_atomic(const char *path, const char *data, size_t len);
+int write_file_atomic(const char *path, const char *data, size_t len,
+                      mode_t mode);
 
 /*
  * Replace an existing file with `data` atomically: same-directory hidden temp,

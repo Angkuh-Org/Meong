@@ -1223,6 +1223,93 @@ static void test_permissions(const char *dir) {
 
 /* ---- bounding ----------------------------------------------------------- */
 
+
+static int utf8_ok(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = s[i];
+        size_t need;
+        unsigned int cp;
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) {
+            need = 1;
+            cp = c & 0x1Fu;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            need = 2;
+            cp = c & 0x0Fu;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            need = 3;
+            cp = c & 0x07u;
+        } else {
+            return 0;
+        }
+        if (i + need >= n) {
+            return 0;
+        }
+        for (size_t k = 1; k <= need; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) {
+                return 0;
+            }
+            cp = (cp << 6) | (s[i + k] & 0x3Fu);
+        }
+        if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
+            (need == 3 && cp < 0x10000) || cp > 0x10FFFF ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return 0;
+        }
+        i += need + 1;
+    }
+    return 1;
+}
+
+/* Copy the path after "full output: " in a bounded result, or NULL. */
+static char *bound_path(const char *out) {
+    const char *p = out ? strstr(out, "full output: ") : NULL;
+    if (!p) {
+        return NULL;
+    }
+    p += strlen("full output: ");
+    const char *e = strstr(p, " ...]");
+    if (!e) {
+        return NULL;
+    }
+    size_t n = (size_t)(e - p);
+    char *path = xmalloc(n + 1);
+    memcpy(path, p, n);
+    path[n] = '\0';
+    return path;
+}
+
+typedef struct {
+    size_t head;
+    size_t tail;
+    size_t omitted;
+} BoundShape;
+
+static BoundShape bound_shape(const char *out, size_t len) {
+    BoundShape sh = {0, 0, 0};
+    const char *p = out ? strstr(out, "\n\n[... ") : NULL;
+    if (!p) {
+        sh.head = len;
+        return sh;
+    }
+    sh.head = (size_t)(p - out);
+    const char *e = strstr(p, " ...]\n\n");
+    if (e) {
+        sh.tail = strlen(e + 7);
+        const char *num = strstr(p, " bytes omitted");
+        const char *q = num;
+        while (q > p && q[-1] >= '0' && q[-1] <= '9') {
+            q--;
+        }
+        sh.omitted = (size_t)strtoull(q, NULL, 10);
+    }
+    return sh;
+}
+
 static void test_bound(const char *dir) {
     char *spill = join(dir, "spill");
     Buf out;
@@ -1250,35 +1337,145 @@ static void test_bound(const char *dir) {
            TOOL_OK,
        "bound: large text returns TOOL_OK");
     ok(out.len < n, "bound: large text is bounded");
+    ok(out.len <= TOOL_INLINE_MAX,
+       "bound: the notice is inside the documented 16 KiB");
     ok(out.p && strstr(out.p, "bytes omitted") != NULL,
        "bound: large text carries the omission notice");
     ok(out.p && strstr(out.p, "full output:") != NULL,
        "bound: large text points at the spill file");
-    ok(out.p && strstr(out.p, "call2big.txt") != NULL,
-       "bound: the call id is sanitized into the spill name");
-    size_t head = TOOL_INLINE_MAX / 5;
-    size_t tail = TOOL_INLINE_MAX - head;
-    ok(out.p && memcmp(out.p, big, head) == 0, "bound: head is the first 1/5");
-    ok(out.p && out.len > tail && memcmp(out.p + out.len - tail, big + n - tail,
-                                         tail) == 0,
-       "bound: tail is the last 4/5");
+    ok(out.p && strstr(out.p, "call2big-") != NULL &&
+           strstr(out.p, ".txt") != NULL,
+       "bound: the call id and content hash form the spill name");
+    BoundShape sh = bound_shape(out.p, n);
+    ok(sh.head > 0 && memcmp(out.p, big, sh.head) == 0,
+       "bound: head is a contiguous prefix");
+    ok(sh.tail > 0 && memcmp(out.p + out.len - sh.tail, big + n - sh.tail,
+                             sh.tail) == 0,
+       "bound: tail is a contiguous suffix");
+    ok(sh.omitted == n - sh.head - sh.tail,
+       "bound: the omitted count is len - head - tail");
 
-    char *path = join(spill, "call2big.txt");
+    char *path = bound_path(out.p);
+    ok(path != NULL, "bound: the notice names the spill file");
     size_t got = 0;
-    char *text = read_file(path, &got);
+    char *text = path ? read_file(path, &got) : NULL;
     ok(text && got == n && memcmp(text, big, n) == 0,
        "bound: the spill file holds the full text");
+    struct stat st;
+    ok(path && stat(path, &st) == 0 && (st.st_mode & 07777) == 0600,
+       "bound: the spill file is 0600");
     free(text);
+    free(path);
     buf_free(&out);
+
+    /* Every valid-UTF-8 glyph on either side of both cuts. */
+    static const struct {
+        unsigned char b[4];
+        size_t n;
+        const char *name;
+    } glyphs[] = {{{0xC3, 0xA9}, 2, "2-byte"},
+                  {{0xE2, 0x82, 0xAC}, 3, "3-byte"},
+                  {{0xF0, 0x9F, 0x98, 0x80}, 4, "4-byte"}};
+    char *plain = xmalloc(n + 1);
+    memset(plain, 'q', n);
+    plain[n] = '\0';
+    Buf ref;
+    buf_init(&ref);
+    ok(tool_bound_result("glyph", plain, n, spill, &ref, err, sizeof err) ==
+           TOOL_OK,
+       "bound: glyph reference call succeeds");
+    BoundShape rs = bound_shape(ref.p, n);
+    size_t h = rs.head;
+    size_t tstart = n - rs.tail;
+    buf_free(&ref);
+    free(plain);
+    for (size_t g = 0; g < 3; g++) {
+        for (int side = 0; side < 2; side++) {
+            size_t cut = side ? tstart : h;
+            char *s = xmalloc(n + 1);
+            memset(s, 'q', n);
+            s[n] = '\0';
+            size_t off = cut - (glyphs[g].n - 1);
+            memcpy(s + off, glyphs[g].b, glyphs[g].n);
+            buf_init(&out);
+            ok(tool_bound_result("glyph", s, n, spill, &out, err,
+                                 sizeof err) == TOOL_OK &&
+                   utf8_ok((const unsigned char *)out.p, out.len),
+               side ? "bound: tail cut keeps a 2/3/4-byte glyph whole"
+                    : "bound: head cut keeps a 2/3/4-byte glyph whole");
+            BoundShape gsh = bound_shape(out.p, n);
+            ok(gsh.omitted == n - gsh.head - gsh.tail,
+               "bound: glyph cut keeps the omitted count exact");
+            buf_free(&out);
+            free(s);
+        }
+    }
+
+    /* Empty ids and repeated ids must not share a path. */
+    {
+        char idir[4096];
+        snprintf(idir, sizeof idir, "%s/ids", spill);
+        char *a = xmalloc(20000);
+        char *b = xmalloc(20000);
+        memset(a, 'A', 20000);
+        memset(b, 'B', 20000);
+        Buf o1, o2;
+        buf_init(&o1);
+        buf_init(&o2);
+        ok(tool_bound_result("", a, 20000, idir, &o1, err, sizeof err) ==
+               TOOL_OK,
+           "bound: empty id 1 succeeds");
+        ok(tool_bound_result("", b, 20000, idir, &o2, err, sizeof err) ==
+               TOOL_OK,
+           "bound: empty id 2 succeeds");
+        char *p1 = bound_path(o1.p);
+        char *p2 = bound_path(o2.p);
+        ok(p1 && p2 && strcmp(p1, p2) != 0,
+           "bound: two empty ids get distinct spill paths");
+        size_t g1 = 0, g2 = 0;
+        char *t1 = p1 ? read_file(p1, &g1) : NULL;
+        char *t2 = p2 ? read_file(p2, &g2) : NULL;
+        ok(t1 && t2 && g1 == 20000 && g2 == 20000 && t1[0] == 'A' &&
+               t2[0] == 'B',
+           "bound: two empty ids keep both contents");
+        free(t1);
+        free(t2);
+        free(p1);
+        free(p2);
+        buf_free(&o1);
+        buf_free(&o2);
+
+        buf_init(&o1);
+        buf_init(&o2);
+        ok(tool_bound_result("dup", a, 20000, idir, &o1, err, sizeof err) ==
+               TOOL_OK &&
+               tool_bound_result("dup", b, 20000, idir, &o2, err,
+                                 sizeof err) == TOOL_OK,
+           "bound: repeated id with different text succeeds");
+        p1 = bound_path(o1.p);
+        p2 = bound_path(o2.p);
+        ok(p1 && p2 && strcmp(p1, p2) != 0,
+           "bound: repeated id with different text gets distinct paths");
+        free(p1);
+        free(p2);
+        buf_free(&o1);
+        buf_free(&o2);
+        free(a);
+        free(b);
+    }
 
     buf_init(&out);
     ok(tool_bound_result("x", big, n, "/proc/meong-nope", &out, err,
                          sizeof err) == TOOL_OK,
        "bound: a failed spill is not fatal");
-    ok(out.p && strstr(out.p, "spill to") != NULL,
+    ok(out.p && strstr(out.p, "full output unavailable") != NULL,
        "bound: a failed spill is reported inline");
+    ok(out.p && strstr(out.p, "/proc/meong-nope") == NULL,
+       "bound: a failed spill names no path");
     ok(out.p && strstr(out.p, "bytes omitted") != NULL,
        "bound: the failed spill still states what was omitted");
+    ok(out.len <= TOOL_INLINE_MAX,
+       "bound: a failed spill stays inside the budget");
     buf_free(&out);
 
     buf_init(&out);
@@ -1287,7 +1484,6 @@ static void test_bound(const char *dir) {
        "bound: no spill dir degrades to a notice");
     buf_free(&out);
 
-    free(path);
     free(big);
     free(spill);
 }

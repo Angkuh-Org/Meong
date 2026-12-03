@@ -63,7 +63,7 @@ void state_save_state(const char *model, const char *effort) {
     if (effort && *effort) {
         buf_printf(&b, "effort=%s\n", effort);
     }
-    write_file_atomic(path, b.p ? b.p : "", b.len);
+    write_file_atomic(path, b.p ? b.p : "", b.len, 0644);
     buf_free(&b);
     free(path);
 }

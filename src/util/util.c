@@ -105,6 +105,46 @@ void buf_printf(Buf *b, const char *fmt, ...) {
     b->len += (size_t)n;
 }
 
+
+/* Length of one valid UTF-8 sequence at p, or 0 when the bytes are invalid.
+ * Used only on the JSON copy: the transcript keeps the raw result text and
+ * the spill file keeps its exact bytes. */
+static int utf8_seq_len(const unsigned char *p, size_t n) {
+    unsigned char c = p[0];
+    size_t need;
+    unsigned int cp;
+    if (c < 0x80) {
+        return 1;
+    }
+    if (c >= 0xC2 && c <= 0xDF) {
+        need = 1;
+        cp = c & 0x1Fu;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+        need = 2;
+        cp = c & 0x0Fu;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        need = 3;
+        cp = c & 0x07u;
+    } else {
+        return 0;
+    }
+    if (n < need + 1) {
+        return 0;
+    }
+    for (size_t i = 1; i <= need; i++) {
+        if ((p[i] & 0xC0) != 0x80) {
+            return 0;
+        }
+        cp = (cp << 6) | (p[i] & 0x3Fu);
+    }
+    if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
+        (need == 3 && cp < 0x10000) || cp > 0x10FFFF ||
+        (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return 0;
+    }
+    return (int)(need + 1);
+}
+
 void buf_json_str(Buf *b, const char *s, size_t len) {
     static const char hex[] = "0123456789abcdef";
     buf_addc(b, '"');
@@ -122,8 +162,16 @@ void buf_json_str(Buf *b, const char *s, size_t len) {
             if (c < 0x20) {
                 char tmp[7] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15], 0};
                 buf_adds(b, tmp);
-            } else {
+            } else if (c < 0x80) {
                 buf_addc(b, (char)c);
+            } else {
+                int k = utf8_seq_len((const unsigned char *)s + i, len - i);
+                if (k > 0) {
+                    buf_add(b, s + i, (size_t)k);
+                    i += (size_t)k - 1;
+                } else {
+                    buf_adds(b, "\xEF\xBF\xBD");
+                }
             }
         }
     }
@@ -633,7 +681,8 @@ int mkdir_p(const char *path) {
     return 0;
 }
 
-int write_file_atomic(const char *path, const char *data, size_t len) {
+int write_file_atomic(const char *path, const char *data, size_t len,
+                      mode_t mode) {
     char dir[PATH_MAX];
     if (strlen(path) >= sizeof dir) {
         errno = ENAMETOOLONG;
@@ -653,7 +702,8 @@ int write_file_atomic(const char *path, const char *data, size_t len) {
     }
     char tmp[PATH_MAX];
     snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC |
+                      O_NOFOLLOW | O_EXCL, mode);
     if (fd < 0) {
         return -1;
     }

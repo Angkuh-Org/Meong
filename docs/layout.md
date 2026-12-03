@@ -110,9 +110,11 @@ the cwd runs, an outside path asks the TUI; `mutate`/`exec` always ask unless
 the matching `--allow-writes`/`--allow-exec` is set. `--yolo` covers
 outside-cwd reads only and never a protected path. `search` keeps a per-file
 check so a multi-path call cannot bypass the class gate. Results larger than
-16 KiB keep a head/tail inline and spill the full text under the cache
-directory. `chat.c` runs at most eight tool rounds and fills an
-`[interrupted by user]` result into every unanswered call position on cancel.
+16 KiB including the omission notice keep a head/tail inline and spill the full
+text under the cache directory as a hash-named 0600 file
+(`<call-id>-<content-hash>.txt`); a failed spill names no path. `chat.c` runs
+at most eight tool rounds and fills an `[interrupted by user]` result into
+every unanswered call position on cancel.
 
 The permission card replaces the composer: 7 rows below 11 terminal rows, 8
 rows at 11–13 (a read stays at 8). A mutate card grows with its preview lines
