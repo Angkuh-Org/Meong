@@ -1362,6 +1362,75 @@ done:
     return rc;
 }
 
+
+/* ---- bound cut helpers ------------------------------------------------ */
+
+static size_t utf8_lead_len(unsigned char c) {
+    if (c >= 0xC2 && c <= 0xDF) {
+        return 2;
+    }
+    if (c >= 0xE0 && c <= 0xEF) {
+        return 3;
+    }
+    if (c >= 0xF0 && c <= 0xF4) {
+        return 4;
+    }
+    return 0;
+}
+
+/* Largest k <= n that does not split a codepoint. A pre-existing invalid
+ * run (no lead within four bytes) is left alone; buf_json_str() owns that. */
+static size_t utf8_floor(const char *s, size_t n, size_t len) {
+    if (n == 0 || n >= len) {
+        return n;
+    }
+    if (((unsigned char)s[n] & 0xC0) != 0x80) {
+        return n;
+    }
+    size_t k = n;
+    size_t steps = 0;
+    while (k > 0 && steps < 3 && ((unsigned char)s[k] & 0xC0) == 0x80) {
+        k--;
+        steps++;
+    }
+    unsigned char lead = (unsigned char)s[k];
+    size_t need = utf8_lead_len(lead);
+    if (need && k + need > n) {
+        return k;
+    }
+    return n;
+}
+
+/* Smallest k >= start that begins a codepoint, bounded to four bytes. */
+static size_t utf8_ceil(const char *s, size_t start, size_t len) {
+    size_t k = start;
+    size_t steps = 0;
+    while (k < len && steps < 3 && ((unsigned char)s[k] & 0xC0) == 0x80) {
+        k++;
+        steps++;
+    }
+    if (k < len && ((unsigned char)s[k] & 0xC0) == 0x80) {
+        return start;
+    }
+    return k;
+}
+
+static uint64_t fnv1a64(const char *s, size_t n) {
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        h = (h ^ w) * 1099511628211ULL;
+        h ^= h >> 32;
+    }
+    for (; i < n; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 /* ---- bounding ----------------------------------------------------------- */
 
 static void sanitize_id(const char *id, char *out, size_t cap) {
@@ -1402,9 +1471,6 @@ int tool_bound_result(const char *call_id, const char *text, size_t len,
         return TOOL_OK;
     }
 
-    size_t head = BOUND_HEAD;
-    size_t tail = TOOL_INLINE_MAX - BOUND_HEAD;
-    size_t omitted = len - head - tail;
     char safe[64];
     char path[PATH_MAX];
     sanitize_id(call_id, safe, sizeof safe);
@@ -1412,13 +1478,49 @@ int tool_bound_result(const char *call_id, const char *text, size_t len,
     int spilled = 0;
     int have_dir = spill_dir && *spill_dir;
     if (have_dir) {
-        int k = snprintf(path, sizeof path, "%s/%s.txt", spill_dir, safe);
+        int k = snprintf(path, sizeof path, "%s/%s-%016llx.txt",
+                         spill_dir, safe,
+                         (unsigned long long)fnv1a64(text, len));
         if (k > 0 && (size_t)k < sizeof path && mkdir_p(spill_dir) == 0 &&
-            write_file_atomic(path, text, len) == 0) {
+            write_file_atomic(path, text, len, 0600) == 0) {
             spilled = 1;
         } else {
             path[0] = '\0';
         }
+    }
+
+    size_t head = BOUND_HEAD;
+    size_t tail = TOOL_INLINE_MAX - BOUND_HEAD;
+    size_t nlen = 0;
+    size_t omitted = len - head - tail;
+    for (int pass = 0; pass < 8; pass++) {
+        size_t cut = TOOL_INLINE_MAX - nlen;
+        head = cut / 5;
+        tail = cut - head;
+        head = utf8_floor(text, head, len);
+        tail = len - utf8_ceil(text, len - tail, len);
+        omitted = len - head - tail;
+        size_t n2;
+        if (spilled) {
+            n2 = (size_t)snprintf(NULL, 0,
+                                  "\n\n[... %zu bytes omitted; full output: "
+                                  "%s ...]\n\n",
+                                  omitted, path);
+        } else if (have_dir) {
+            n2 = (size_t)snprintf(NULL, 0,
+                                  "\n\n[... %zu bytes omitted; full output "
+                                  "unavailable (spill failed) ...]\n\n",
+                                  omitted);
+        } else {
+            n2 = (size_t)snprintf(NULL, 0,
+                                  "\n\n[... %zu bytes omitted; no spill dir "
+                                  "...]\n\n",
+                                  omitted);
+        }
+        if (n2 == nlen) {
+            break;
+        }
+        nlen = n2;
     }
 
     buf_add(out, text, head);
@@ -1426,9 +1528,9 @@ int tool_bound_result(const char *call_id, const char *text, size_t len,
         buf_printf(out, "\n\n[... %zu bytes omitted; full output: %s ...]\n\n",
                    omitted, path);
     } else if (have_dir) {
-        buf_printf(out, "\n\n[... %zu bytes omitted; spill to %s failed "
-                        "...]\n\n",
-                   omitted, path[0] ? path : spill_dir);
+        buf_printf(out, "\n\n[... %zu bytes omitted; full output unavailable "
+                        "(spill failed) ...]\n\n",
+                   omitted);
     } else {
         buf_printf(out, "\n\n[... %zu bytes omitted; no spill dir ...]\n\n",
                    omitted);

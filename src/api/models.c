@@ -333,7 +333,7 @@ static void models_save_cache(App *a) {
     char *dir = cache_dir();
     char *path = join_path(dir, "models");
     free(dir);
-    write_file_atomic(path, b.p ? b.p : "", b.len);
+    write_file_atomic(path, b.p ? b.p : "", b.len, 0644);
     free(path);
     buf_free(&b);
 }

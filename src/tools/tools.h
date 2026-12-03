@@ -69,8 +69,10 @@ int tool_execute(const char *name, const char *args, size_t args_len,
                  ToolAsk *ask, Buf *out, char *err, size_t err_cap);
 
 /*
- * Bound a result for the transcript: inline head/tail plus a notice. When
- * the text exceeds TOOL_INLINE_MAX, the full text is written under spill_dir.
+ * Bound a result for the transcript: inline head/tail plus a notice counted
+ * inside TOOL_INLINE_MAX. When the text exceeds the cap, the full text is
+ * written under spill_dir as a content-hashed 0600 file; a failed spill keeps
+ * the preview and says the full output is unavailable without naming a path.
  */
 int tool_bound_result(const char *call_id, const char *text, size_t len,
                       const char *spill_dir, Buf *out,

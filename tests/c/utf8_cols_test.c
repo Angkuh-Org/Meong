@@ -23,6 +23,18 @@ static int tail_width(const char *s, int cols, size_t *off) {
     return utf8_cols(s + *off);
 }
 
+/* The JSON copy must stay valid UTF-8: one invalid sequence becomes one
+ * U+FFFD, and valid text is copied byte-for-byte. */
+static void check_json(const char *src, size_t n, const char *want,
+                       const char *what) {
+    Buf b;
+    buf_init(&b);
+    buf_json_str(&b, src, n);
+    size_t wl = strlen(want);
+    check(b.len == wl && memcmp(b.p, want, wl) == 0, what);
+    buf_free(&b);
+}
+
 int main(void) {
     (void)setlocale(LC_CTYPE, "C.UTF-8");
 
@@ -55,6 +67,20 @@ int main(void) {
     off = utf8_tail("界界", w);
     check(off == 3, "wide tail cut on a codepoint boundary");
     check(utf8_cols("界界" + off) == w, "wide tail width");
+
+    check_json("\xFF", 1, "\"\xEF\xBF\xBD\"",
+               "json: 0xff becomes one U+FFFD");
+    check_json("\x80\x80", 2, "\"\xEF\xBF\xBD\xEF\xBF\xBD\"",
+               "json: two continuation bytes become two U+FFFD");
+    check_json("\xE2\x82", 2, "\"\xEF\xBF\xBD\xEF\xBF\xBD\"",
+               "json: truncated three-byte lead becomes U+FFFD bytes");
+    check_json("\xC3", 1, "\"\xEF\xBF\xBD\"",
+               "json: truncated two-byte lead becomes U+FFFD");
+    check_json("界", 3, "\"界\"", "json: valid CJK round-trips unchanged");
+    check_json("\xF0\x9F\x98\x80", 4, "\"\xF0\x9F\x98\x80\"",
+               "json: valid emoji round-trips unchanged");
+    check_json("\xEF\xBF\xBD", 3, "\"\xEF\xBF\xBD\"",
+               "json: a literal U+FFFD round-trips unchanged");
 
     printf(fails ? "FAILED: %d utf8 column check(s)\n" : "UTF8 COLS OK\n",
            fails);
