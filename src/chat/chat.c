@@ -21,6 +21,11 @@ static const char TOOL_POLICY[] =
     "When the user asks for a value only, reply with that value and nothing "
     "else.";
 
+/* One literal for the overlay and the settlement; the assert keeps the
+ * number and the words from drifting apart. */
+#define TOOL_CALL_CAP_TEXT "too many tool calls in one response (limit 8)"
+_Static_assert(TOOL_MAX_CALLS == 8, "update the (limit 8) text");
+
 static int request_role(int role) {
     return role == ROLE_USER || role == ROLE_ASSISTANT || role == ROLE_TOOL;
 }
@@ -187,6 +192,26 @@ static int build_chat_body(App *a, Buf *b, int *trimmed_out) {
     return 0;
 }
 
+/* One tool_accum_add() failure: name the real cause in the overlay and in the
+ * settlement. A full table still aborts the response here; the final request
+ * and the counted overflow refusal belong to the loop-cap change. */
+static void accum_failed(App *a, int r) {
+    if (r == TOOL_ACCUM_INDEX) {
+        a->stream_cause = STREAM_CAUSE_INDEX;
+        snprintf(a->stream_err, sizeof a->stream_err,
+                 "tool call index is out of range");
+    } else if (r == TOOL_ACCUM_FULL) {
+        a->stream_cause = STREAM_CAUSE_CALLS;
+        snprintf(a->stream_err, sizeof a->stream_err, "%s",
+                 TOOL_CALL_CAP_TEXT);
+    } else {
+        a->stream_cause = STREAM_CAUSE_ARGS;
+        snprintf(a->stream_err, sizeof a->stream_err,
+                 "tool call arguments are too large");
+    }
+    a->stream_failed = 1;
+}
+
 static void stream_apply(App *a, const JDelta *fd) {
     if (fd->has_ptok && fd->prompt_tokens >= 0) {
         a->gen_ptok = (long)fd->prompt_tokens;
@@ -234,13 +259,14 @@ static void stream_apply(App *a, const JDelta *fd) {
             if (t->args_len > 0) {
                 json_unescape(t->args, t->args_len, &a->stream_buf);
             }
-            if (tool_accum_add(&a->tool_accum, t->has_index, t->index,
-                               a->stream_tool_id.p, a->stream_tool_id.len,
-                               a->stream_tool_name.p, a->stream_tool_name.len,
-                               a->stream_buf.p, a->stream_buf.len) != 0) {
-                snprintf(a->stream_err, sizeof a->stream_err,
-                         "tool call arguments are too large");
-                a->stream_failed = 1;
+            int r = tool_accum_add(&a->tool_accum, t->has_index, t->index,
+                                   a->stream_tool_id.p,
+                                   a->stream_tool_id.len,
+                                   a->stream_tool_name.p,
+                                   a->stream_tool_name.len, a->stream_buf.p,
+                                   a->stream_buf.len);
+            if (r != 0) {
+                accum_failed(a, r);
                 break;
             }
         }
@@ -257,7 +283,15 @@ static int parse_tool_calls(App *a, JDoc *d, int delta) {
         if (item < 0) {
             break;
         }
-        int idx = jint(d, jget(d, item, "index"), -1);
+        /* jint() returns its default on a non-integer primitive; two
+         * different defaults expose that, so "index":null or 1.5 stays
+         * index-less exactly like the fast scanner. */
+        int itok = jget(d, item, "index");
+        long long i0 = jint(d, itok, 0);
+        long long i1 = jint(d, itok, 1);
+        int has_idx = itok >= 0 && jtype(d, itok) == J_PRIMITIVE &&
+                      i0 == i1 && i0 >= INT_MIN && i0 <= INT_MAX;
+        int idx = has_idx ? (int)i0 : -1;
         Buf id;
         Buf name;
         Buf args;
@@ -277,21 +311,19 @@ static int parse_tool_calls(App *a, JDoc *d, int delta) {
         if (at >= 0 && jtype(d, at) == J_STRING) {
             jstring(d, at, &args);
         }
-        if (idx < 0 && id.len == 0 && name.len == 0 && args.len == 0) {
+        if (!has_idx && id.len == 0 && name.len == 0 && args.len == 0) {
             buf_free(&id);
             buf_free(&name);
             buf_free(&args);
             continue;
         }
-        int r = tool_accum_add(&a->tool_accum, idx >= 0, idx, id.p, id.len,
+        int r = tool_accum_add(&a->tool_accum, has_idx, idx, id.p, id.len,
                                name.p, name.len, args.p, args.len);
         buf_free(&id);
         buf_free(&name);
         buf_free(&args);
         if (r != 0) {
-            snprintf(a->stream_err, sizeof a->stream_err,
-                     "tool call arguments are too large");
-            a->stream_failed = 1;
+            accum_failed(a, r);
             return -1;
         }
     }
@@ -397,6 +429,7 @@ int start_generation(App *a) {
     a->gen_cached = 0;
     a->gen_has_cached = 0;
     tool_accum_reset(&a->tool_accum, strncmp(a->model, "cc/", 3) == 0);
+    a->stream_cause = STREAM_CAUSE_NONE;
     a->stream_err[0] = '\0';
     a->stream_failed = 0;
     int idx = msg_add(a, ROLE_ASSISTANT, "");
@@ -531,7 +564,43 @@ static void fill_tool_result(App *a, int idx, int state, const char *text,
     a->dirty = 1;
 }
 
-static void settle_tool_calls(App *a, int msg_idx) {
+/* Settlement is a retry-safety contract, not an error label. Every string is
+ * fixed: the same stop cause always writes the same bytes. */
+enum {
+    SETTLE_CANCEL,
+    SETTLE_REQUEST,
+    SETTLE_ROUND_CAP,
+    SETTLE_CALL_CAP,
+    SETTLE_ARGS_CAP,
+    SETTLE_INDEX,
+    SETTLE_ABORTED,
+    SETTLE_STARTED,
+};
+
+static const char *settle_text(int cause) {
+    switch (cause) {
+    case SETTLE_REQUEST:
+        return "[request failed before tool execution; safe to retry]";
+    case SETTLE_ROUND_CAP:
+        return "[not run: tool round limit reached]";
+    case SETTLE_CALL_CAP:
+        return "[not run: " TOOL_CALL_CAP_TEXT "]";
+    case SETTLE_ARGS_CAP:
+        return "[not run: tool call arguments exceeded the 64 KiB limit]";
+    case SETTLE_INDEX:
+        return "[not run: tool call index is out of range]";
+    case SETTLE_ABORTED:
+        return "[aborted before it ran; the stream ended early]";
+    case SETTLE_STARTED:
+        return "[interrupted after it started; outcome unknown - verify "
+               "external state before retrying]";
+    default:
+        return "[interrupted by user]";
+    }
+}
+
+static void settle_tool_calls(App *a, int msg_idx, int cause) {
+    const char *text = settle_text(cause);
     if (msg_idx < 0 || msg_idx >= a->nmsg) {
         return;
     }
@@ -542,12 +611,11 @@ static void settle_tool_calls(App *a, int msg_idx) {
             continue;
         }
         if (idx >= 0) {
-            fill_tool_result(a, idx, TOOL_VIEW_ERR, "[interrupted by user]",
-                             0, 0, 0);
+            fill_tool_result(a, idx, TOOL_VIEW_ERR, text, 0, 0, 0);
         } else {
             ToolCall *call = &a->msgs[msg_idx].calls[i];
-            append_tool_result(a, msg_idx, i, call, TOOL_VIEW_ERR,
-                               "[interrupted by user]", 0, 0, 0);
+            append_tool_result(a, msg_idx, i, call, TOOL_VIEW_ERR, text, 0, 0,
+                               0);
         }
     }
 }
@@ -730,7 +798,7 @@ void cancel_tool_chain(App *a) {
     a->tool_call_approved = 0;
     a->tool_call_pos = 0;
     a->tool_msg_idx = -1;
-    settle_tool_calls(a, msg_idx);
+    settle_tool_calls(a, msg_idx, SETTLE_CANCEL);
     msg_add(a, ROLE_NOTE, "tool chain cancelled");
     a->layout_dirty = 1;
     a->dirty = 1;
@@ -865,9 +933,17 @@ int finish_generation(App *a, int ok) {
         a->new_below = 1;
     }
     if (!ok) {
+        int cause = SETTLE_REQUEST;
+        if (a->stream_cause == STREAM_CAUSE_ARGS) {
+            cause = SETTLE_ARGS_CAP;
+        } else if (a->stream_cause == STREAM_CAUSE_INDEX) {
+            cause = SETTLE_INDEX;
+        } else if (a->stream_cause == STREAM_CAUSE_CALLS) {
+            cause = SETTLE_CALL_CAP;
+        }
         if (msg_idx >= 0 && msg_idx < a->nmsg &&
             a->msgs[msg_idx].ncalls > 0) {
-            settle_tool_calls(a, msg_idx);
+            settle_tool_calls(a, msg_idx, cause);
         }
         error_open(a, emsg[0] ? emsg : "request failed", ERR_RETRY_CHAT);
         return 0;
@@ -895,7 +971,10 @@ void cancel_generation(App *a) {
         int msg_idx = a->gen_idx;
         m->streaming = 0;
         if (m->ncalls > 0) {
-            settle_tool_calls(a, msg_idx);
+            /* Unreachable today: calls move into m->calls only in
+             * finish_generation(), after streaming has stopped. Kept as a
+             * defensive settle if a future stream path commits early. */
+            settle_tool_calls(a, msg_idx, SETTLE_ABORTED);
         } else if (m->len == 0 && m->rlen == 0) {
             m->role = ROLE_NOTE;
             free(m->reason);

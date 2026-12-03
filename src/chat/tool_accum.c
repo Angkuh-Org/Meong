@@ -89,8 +89,11 @@ int tool_accum_add(ToolAccum *ta, int has_index, int index,
 
     int slot;
     if (has_index) {
-        if (index < 0 || index >= TOOL_MAX_CALLS) {
-            return -1;
+        if (index < 0) {
+            return TOOL_ACCUM_INDEX;
+        }
+        if (index >= TOOL_MAX_CALLS) {
+            return TOOL_ACCUM_FULL;
         }
         slot = index;
     } else if (id_len > 0) {
@@ -108,14 +111,14 @@ int tool_accum_add(ToolAccum *ta, int has_index, int index,
         slot = find_free(ta);
     }
     if (slot < 0) {
-        return -1;
+        return TOOL_ACCUM_FULL;
     }
 
     ToolCall *c = &ta->calls[slot];
 
     if (ta->whole) {
         if (args_len > TOOL_MAX_ARGS) {
-            return -1;
+            return TOOL_ACCUM_ARGS;
         }
         if (id_len > 0) {
             char *p = dup_bytes(id, id_len);
@@ -137,7 +140,7 @@ int tool_accum_add(ToolAccum *ta, int has_index, int index,
     } else {
         if (c->args_len > TOOL_MAX_ARGS ||
             args_len > TOOL_MAX_ARGS - c->args_len) {
-            return -1;
+            return TOOL_ACCUM_ARGS;
         }
         if (id_len > 0) {
             char *p = dup_bytes(id, id_len);

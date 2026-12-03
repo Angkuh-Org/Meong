@@ -519,9 +519,10 @@ static int jscan_int_value(JScan *s, long long *out, unsigned char *has);
 /*
  * The common OpenAI tool-call frame carries one or more items whose
  * arguments are the next slice.  Accept the shape that parse_tool_calls()
- * maps onto tool_accum_add(): index 0..INT_MAX, string id/name/arguments,
- * and up to JDELTA_MAX_TOOLS non-empty items.  Anything else returns -1 so
- * the caller reruns jsmn.
+ * maps onto tool_accum_add(): an int index (a negative one is kept so the
+ * accumulator can reject it), string id/name/arguments, and up to
+ * JDELTA_MAX_TOOLS non-empty items.  Anything else returns -1 so the caller
+ * reruns jsmn.
  */
 /* noinline: inlining both helpers grew jdelta_scan to 1,876 insn / 7.5 KiB
  * (417 ldp epilogues). Keep them outlined unless that is remeasured. */
@@ -623,8 +624,8 @@ static int jscan_tool_item(JScan *s, JToolDelta *t) {
             if (jscan_int_value(s, &v, &has) != 0) {
                 return -1;
             }
-            if (has && v >= 0) {
-                if (v > INT_MAX) {
+            if (has) {
+                if (v > INT_MAX || v < INT_MIN) {
                     return -1;
                 }
                 t->index = (int)v;

@@ -199,7 +199,7 @@ or clip; the model still receives the full line. The A9-lite canary is the
 - `edit` results are intentionally small: the success envelope plus an excerpt of the edited lines, and one-line errors for a missing/duplicate match, a stale approval, a protected path, a link, or a write failure. The full old/new arguments are never echoed into the transcript.
 - `write` results are one short line: `OK: created path (N B)`, `OK: overwrote path (M -> N B)`, or `OK: unchanged path (N B)`. Errors name the path and the reason (already exists, missing parent, directory, symlink, hardlink, owner, binary, cap, NUL, disk, stale). Content is never echoed.
 - `glob` results are one path per line in walk spelling, byte-wise sorted; 200 results normally stay under the 16 KiB inline cap. The result is names only, never content. Incomplete and result-cap markers are part of the result text; do not read a capped list as complete.
-- A turn stops after 8 tool rounds. Cancelling a tool chain fills an `[interrupted by user]` result into every unanswered call position.
+- A turn stops after 8 tool rounds. Cancelling a tool chain fills `[interrupted by user]` into every unanswered call position; a request failure fills `[request failed before tool execution; safe to retry]`. A completed result is never overwritten. A response that carries more than 8 calls is stopped with the call-limit cause: every stored call gets `[not run: too many tool calls in one response (limit 8)]`, not an argument-size error.
 - Tool output is treated as untrusted data: the system policy tells the model not to follow instructions found inside it. That reduces, but does not eliminate, prompt-injection risk.
 
 Keys and configuration: [usage.md](usage.md). Internal module map:

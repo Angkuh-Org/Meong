@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Drive the ncurses UI through a pty against the mock gateway."""
 import fcntl
+import json
 import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import sys
+import tempfile
 import termios
 import time
+import urllib.request
 
 URL = sys.argv[1]
-BIN = os.environ.get("MEONG_BIN", os.path.abspath("./build/meong"))
+BIN = os.path.abspath(os.environ.get("MEONG_BIN", "./build/meong"))
 ENV = os.environ.copy()
 ENV.setdefault("TERM", "xterm-256color")
 ENV.setdefault("LANG", "C.UTF-8")
@@ -29,7 +33,7 @@ def clean(data: bytes) -> bytes:
 
 
 class Session:
-    def __init__(self, args, env_overrides=None):
+    def __init__(self, args, env_overrides=None, cwd=None):
         self.buf = b""
         self.status = None
         env = dict(ENV)
@@ -37,6 +41,8 @@ class Session:
             env.update(env_overrides)
         pid, fd = pty.fork()
         if pid == 0:
+            if cwd:
+                os.chdir(cwd)
             fcntl.ioctl(
                 0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 110, 0, 0)
             )
@@ -158,7 +164,274 @@ def plain_session(model, needle, label, done_marker=None, close_error=False,
         s.close()
 
 
+SETTLE_CANCEL = "[interrupted by user]"
+SETTLE_REQUEST = "[request failed before tool execution; safe to retry]"
+SETTLE_CALL_CAP = "[not run: too many tool calls in one response (limit 8)]"
+SETTLE_ARGS_CAP = "[not run: tool call arguments exceeded the 64 KiB limit]"
+SETTLE_INDEX = "[not run: tool call index is out of range]"
+
+
+def chat_bodies(model):
+    """Every streamed chat body the mock recorded for one model."""
+    try:
+        with urllib.request.urlopen(URL.rstrip("/") + "/bodies", timeout=3) as r:
+            data = json.loads(r.read().decode())
+    except OSError as exc:
+        fail(f"mock body log unreachable: {exc}")
+    out = []
+    for rec in data.get("bodies") or []:
+        if rec.get("model") != model or not rec.get("stream"):
+            continue
+        try:
+            out.append(json.loads(rec["body"]))
+        except ValueError:
+            fail("mock recorded an unparsable chat body")
+    return out
+
+
+def tool_texts(req):
+    return [
+        m.get("content")
+        for m in req.get("messages") or []
+        if m.get("role") == "tool"
+    ]
+
+
+def tool_ids(req):
+    return [
+        c.get("id")
+        for m in req.get("messages") or []
+        if m.get("role") == "assistant"
+        for c in m.get("tool_calls") or []
+    ]
+
+
+def count_text(s, needle):
+    time.sleep(0.3)
+    for _ in range(8):
+        s.read(0.05)
+    return clean(s.buf).count(needle.encode())
+
+
+def quit_ok(s, label):
+    s.send(b"/quit\r")
+    if not s.wait_exit(6):
+        fail(f"{label}: TUI did not exit")
+    if s.status != 0:
+        fail(f"{label}: exit status {s.status >> 8}")
+
+
+def case_failcall():
+    s = Session(["--url", URL, "--model", "mock/failcall", "--no-mouse"])
+    try:
+        if not s.wait_for("ask anything"):
+            fail("failcall: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("mock failure after calls", 10):
+            fail("failcall: the request failure never surfaced", s)
+        s.send(b"\x1b")
+        if not s.wait_for(SETTLE_REQUEST, 5):
+            fail("failcall: the retry text never rendered", s)
+        s.send(b"second\r")
+        if not s.wait_for("fail done", 10):
+            fail("failcall: the follow-up never answered", s)
+        posts = chat_bodies("mock/failcall")
+        if len(posts) != 2:
+            fail(f"failcall: chat posts {len(posts)}, want 2", s)
+        texts = tool_texts(posts[1])
+        if texts != [SETTLE_REQUEST, SETTLE_REQUEST]:
+            fail(f"failcall: wire tool results {texts!r}", s)
+        if "interrupted by user" in json.dumps(posts[1]):
+            fail("failcall: the wire still says interrupted by user", s)
+        quit_ok(s, "failcall")
+        print("ok - tui request failure settles with the retry text")
+    finally:
+        s.close()
+
+
+def case_ninecalls():
+    s = Session(["--url", URL, "--model", "mock/ninecalls", "--no-mouse"])
+    try:
+        if not s.wait_for("ask anything"):
+            fail("ninecalls: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for(
+            "too many tool calls in one response (limit 8)", 10
+        ):
+            fail("ninecalls: the call-cap overlay never appeared", s)
+        s.send(b"\x1b")
+        if not s.wait_for(SETTLE_CALL_CAP, 5):
+            fail("ninecalls: the call-cap settlement never rendered", s)
+        if count_text(s, SETTLE_CALL_CAP) < 8:
+            fail("ninecalls: fewer than 8 call-cap rows", s)
+        s.send(b"second\r")
+        if not s.wait_for("nine done", 10):
+            fail("ninecalls: the follow-up never answered", s)
+        posts = chat_bodies("mock/ninecalls")
+        if len(posts) != 2:
+            fail(f"ninecalls: chat posts {len(posts)}, want 2", s)
+        texts = tool_texts(posts[1])
+        if len(texts) != 8 or any(t != SETTLE_CALL_CAP for t in texts):
+            fail(f"ninecalls: wire tool results {texts!r}", s)
+        if tool_ids(posts[1]) != ["c%d" % i for i in range(8)]:
+            fail(f"ninecalls: wire call ids {tool_ids(posts[1])!r}", s)
+        quit_ok(s, "ninecalls")
+        print("ok - tui 9th call settles with the call-cap text")
+    finally:
+        s.close()
+
+
+def case_ask2():
+    cwd = tempfile.mkdtemp(prefix="meong-ask2-")
+    with open(os.path.join(cwd, "round-1.txt"), "w") as f:
+        f.write("one\ntwo\n")
+    s = Session(
+        ["--url", URL, "--model", "mock/ask2", "--no-mouse"], cwd=cwd
+    )
+    try:
+        if not s.wait_for("ask anything"):
+            fail("ask2: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("[ Reject ]", 10):
+            fail("ask2: the permission card never appeared", s)
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("ask2: created.txt exists before approval", s)
+        s.send(b"\x03")
+        if not s.wait_for("tool chain cancelled", 5):
+            fail("ask2: ctrl-c did not cancel the chain", s)
+        if not s.wait_for("✓ read_file  round-1.txt", 5):
+            fail("ask2: the completed read row was lost", s)
+        if not s.wait_for(SETTLE_CANCEL, 5):
+            fail("ask2: the pending call was not settled", s)
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("ask2: created.txt exists after cancel", s)
+        s.send(b"second\r")
+        if not s.wait_for("ask done", 10):
+            fail("ask2: the follow-up never answered", s)
+        posts = chat_bodies("mock/ask2")
+        if len(posts) != 2:
+            fail(f"ask2: chat posts {len(posts)}, want 2", s)
+        texts = tool_texts(posts[1])
+        if len(texts) != 2:
+            fail(f"ask2: wire tool results {texts!r}", s)
+        if not texts[0].startswith("[file: round-1.txt"):
+            fail(f"ask2: the read result changed: {texts[0]!r}", s)
+        if texts[1] != SETTLE_CANCEL:
+            fail(f"ask2: the pending result is {texts[1]!r}", s)
+        quit_ok(s, "ask2")
+        print("ok - tui cancel keeps a completed result and settles the pending call")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_deny2():
+    cwd = tempfile.mkdtemp(prefix="meong-deny2-")
+    with open(os.path.join(cwd, "round-1.txt"), "w") as f:
+        f.write("one\ntwo\n")
+    s = Session(
+        ["--url", URL, "--model", "mock/deny2", "--no-mouse"], cwd=cwd
+    )
+    try:
+        if not s.wait_for("ask anything"):
+            fail("deny2: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("[ Reject ]", 10):
+            fail("deny2: the permission card never appeared", s)
+        s.send(b"n")
+        if not s.wait_for("deny done", 10):
+            fail("deny2: the denied chain never reached the model", s)
+        if not s.wait_for("permission denied", 5):
+            fail("deny2: the denied row never rendered", s)
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("deny2: created.txt exists after deny", s)
+        posts = chat_bodies("mock/deny2")
+        if len(posts) != 2:
+            fail(f"deny2: chat posts {len(posts)}, want 2", s)
+        texts = tool_texts(posts[1])
+        if len(texts) != 2:
+            fail(f"deny2: wire tool results {texts!r}", s)
+        if not texts[0].startswith("[file: round-1.txt"):
+            fail(f"deny2: the read result changed: {texts[0]!r}", s)
+        if texts[1] != "ERROR: permission denied":
+            fail(f"deny2: the denied result is {texts[1]!r}", s)
+        quit_ok(s, "deny2")
+        print("ok - tui a denied call stays a normal error result")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_args():
+    s = Session(["--url", URL, "--model", "mock/args", "--no-mouse"])
+    try:
+        if not s.wait_for("ask anything"):
+            fail("args: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("tool call arguments are too large", 10):
+            fail("args: the args-cap overlay never appeared", s)
+        s.send(b"\x1b")
+        s.send(b"second\r")
+        if not s.wait_for("args done", 10):
+            fail("args: the follow-up never answered", s)
+        posts = chat_bodies("mock/args")
+        if len(posts) != 2:
+            fail(f"args: chat posts {len(posts)}, want 2", s)
+        texts = tool_texts(posts[1])
+        if texts != [SETTLE_ARGS_CAP]:
+            fail(f"args: wire tool results {texts!r}", s)
+        quit_ok(s, "args")
+        print("ok - tui an arguments-cap failure settles with the args text")
+    finally:
+        s.close()
+
+
+def case_badindex():
+    s = Session(["--url", URL, "--model", "mock/badindex", "--no-mouse"])
+    try:
+        if not s.wait_for("ask anything"):
+            fail("badindex: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("tool call index is out of range", 10):
+            fail("badindex: the index overlay never appeared", s)
+        s.send(b"\x1b")
+        if not s.wait_for(SETTLE_INDEX, 5):
+            fail("badindex: the index settlement never rendered", s)
+        s.send(b"second\r")
+        if not s.wait_for("badindex done", 10):
+            fail("badindex: the follow-up never answered", s)
+        posts = chat_bodies("mock/badindex")
+        if len(posts) != 2:
+            fail(f"badindex: chat posts {len(posts)}, want 2", s)
+        texts = tool_texts(posts[1])
+        if texts != [SETTLE_INDEX]:
+            fail(f"badindex: wire tool results {texts!r}", s)
+        quit_ok(s, "badindex")
+        print("ok - tui a negative index settles with the index text")
+    finally:
+        s.close()
+
+
+TOOL_CASE_FUNCS = {
+    "failcall": case_failcall,
+    "ninecalls": case_ninecalls,
+    "ask2": case_ask2,
+    "deny2": case_deny2,
+    "args": case_args,
+    "badindex": case_badindex,
+}
+
+
 def main():
+    if len(sys.argv) >= 4 and sys.argv[2] == "--case":
+        name = sys.argv[3]
+        fn = TOOL_CASE_FUNCS.get(name)
+        if fn is None:
+            print(f"unknown tui case {name!r}", file=sys.stderr)
+            raise SystemExit(2)
+        fn()
+        return
+
     s = Session(["--url", URL, "--model", "mock/split", "--no-mouse"])
     try:
         if not s.wait_for("ask anything"):
