@@ -166,6 +166,7 @@ def plain_session(model, needle, label, done_marker=None, close_error=False,
 
 SETTLE_CANCEL = "[interrupted by user]"
 SETTLE_REQUEST = "[request failed before tool execution; safe to retry]"
+SETTLE_ROUND_CAP = "[not run: tool round limit reached]"
 SETTLE_CALL_CAP = "[not run: too many tool calls in one response (limit 8)]"
 SETTLE_ARGS_CAP = "[not run: tool call arguments exceeded the 64 KiB limit]"
 SETTLE_INDEX = "[not run: tool call index is out of range]"
@@ -213,6 +214,49 @@ def count_text(s, needle):
     return clean(s.buf).count(needle.encode())
 
 
+def pane_text(s):
+    time.sleep(0.3)
+    for _ in range(8):
+        s.read(0.05)
+    return clean(s.buf).decode("utf-8", "replace")
+
+
+def tool_workdir(label, names=None):
+    if names is None:
+        names = ["round-%d.txt" % i for i in range(1, 9)]
+    cwd = tempfile.mkdtemp(prefix="meong-%s-" % label)
+    for name in names:
+        with open(os.path.join(cwd, name), "w") as f:
+            f.write("one\ntwo\n")
+    return cwd
+
+
+def wait_posts(model, want, timeout=15.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        posts = chat_bodies(model)
+        if len(posts) >= want:
+            return posts
+        time.sleep(0.1)
+    fail("%s: chat posts never reached %d" % (model, want))
+
+
+def stable_posts(s, model, want, label, delay=1.0):
+    time.sleep(delay)
+    posts = chat_bodies(model)
+    if len(posts) != want:
+        fail(f"{label}: chat posts {len(posts)}, want {want}", s)
+    return posts
+
+
+def users_of(req):
+    return [
+        m.get("content")
+        for m in req.get("messages") or []
+        if m.get("role") == "user"
+    ]
+
+
 def quit_ok(s, label):
     s.send(b"/quit\r")
     if not s.wait_exit(6):
@@ -249,36 +293,51 @@ def case_failcall():
         s.close()
 
 
-def case_ninecalls():
-    s = Session(["--url", URL, "--model", "mock/ninecalls", "--no-mouse"])
+def run_ninecalls(model, label):
+    cwd = tool_workdir(label, ["version.txt"])
+    s = Session(
+        ["--url", URL, "--model", model, "--no-mouse"], cwd=cwd
+    )
     try:
         if not s.wait_for("ask anything"):
-            fail("ninecalls: chat screen never appeared", s)
+            fail(f"{label}: chat screen never appeared", s)
         s.send(b"go\r")
-        if not s.wait_for(
-            "too many tool calls in one response (limit 8)", 10
-        ):
-            fail("ninecalls: the call-cap overlay never appeared", s)
-        s.send(b"\x1b")
-        if not s.wait_for(SETTLE_CALL_CAP, 5):
-            fail("ninecalls: the call-cap settlement never rendered", s)
+        if not s.wait_for("2 over the limit were dropped", 15):
+            fail(f"{label}: the dropped-count note never appeared", s)
+        pane = pane_text(s)
+        if "request failed" in pane:
+            fail(f"{label}: the response was aborted by an overlay", s)
+        if "tool call arguments are too large" in pane:
+            fail(f"{label}: the overflow was mislabeled as an args cap", s)
+        if "6 over the limit" in pane:
+            fail(f"{label}: a fragmented call was counted more than once", s)
         if count_text(s, SETTLE_CALL_CAP) < 8:
-            fail("ninecalls: fewer than 8 call-cap rows", s)
+            fail(f"{label}: fewer than 8 call-cap rows", s)
+        posts = stable_posts(s, model, 1, label)
+        if len(tool_texts(posts[0])) != 0:
+            fail(f"{label}: the aborted batch already carried results", s)
         s.send(b"second\r")
         if not s.wait_for("nine done", 10):
-            fail("ninecalls: the follow-up never answered", s)
-        posts = chat_bodies("mock/ninecalls")
-        if len(posts) != 2:
-            fail(f"ninecalls: chat posts {len(posts)}, want 2", s)
+            fail(f"{label}: the follow-up never answered", s)
+        posts = stable_posts(s, model, 2, label, delay=0.3)
         texts = tool_texts(posts[1])
         if len(texts) != 8 or any(t != SETTLE_CALL_CAP for t in texts):
-            fail(f"ninecalls: wire tool results {texts!r}", s)
+            fail(f"{label}: wire tool results {texts!r}", s)
         if tool_ids(posts[1]) != ["c%d" % i for i in range(8)]:
-            fail(f"ninecalls: wire call ids {tool_ids(posts[1])!r}", s)
-        quit_ok(s, "ninecalls")
-        print("ok - tui 9th call settles with the call-cap text")
+            fail(f"{label}: wire call ids {tool_ids(posts[1])!r}", s)
+        quit_ok(s, label)
+        print(f"ok - tui {label} refuses the batch with the call-cap text")
     finally:
         s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_ninecalls():
+    run_ninecalls("mock/ninecalls", "ninecalls")
+
+
+def case_ninecallsfrag():
+    run_ninecalls("mock/ninecallsfrag", "ninecallsfrag")
 
 
 def case_ask2():
@@ -412,13 +471,208 @@ def case_badindex():
         s.close()
 
 
+def case_tools8sum():
+    cwd = tool_workdir("tools8sum")
+    s = Session(
+        ["--url", URL, "--model", "mock/tools8sum", "--no-mouse"], cwd=cwd
+    )
+    try:
+        if not s.wait_for("ask anything"):
+            fail("tools8sum: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("cap summary", 20):
+            fail("tools8sum: the final answer never appeared", s)
+        posts = stable_posts(s, "mock/tools8sum", 9, "tools8sum")
+        final = posts[8]
+        if users_of(final) != ["go"]:
+            fail(f"tools8sum: final users {users_of(final)!r}", s)
+        texts = tool_texts(final)
+        if len(texts) != 8:
+            fail(f"tools8sum: final has {len(texts)} results", s)
+        for i, text in enumerate(texts):
+            if not text.startswith("[file: round-%d.txt" % (i + 1)):
+                fail(f"tools8sum: result {i} is {text[:40]!r}", s)
+        if tool_ids(final) != ["r%d" % i for i in range(1, 9)]:
+            fail(f"tools8sum: final ids {tool_ids(final)!r}", s)
+        if "final calls were not executed" in pane_text(s):
+            fail("tools8sum: a round-cap refusal was printed", s)
+        s.send(b"second\r")
+        if not s.wait_for("second done", 10):
+            fail("tools8sum: the follow-up never answered", s)
+        stable_posts(s, "mock/tools8sum", 10, "tools8sum", delay=0.3)
+        quit_ok(s, "tools8sum")
+        print("ok - tui the eighth batch gets one final answer")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_tools8cap():
+    cwd = tool_workdir("tools8cap")
+    s = Session(
+        ["--url", URL, "--model", "mock/tools8cap", "--no-mouse"], cwd=cwd
+    )
+    try:
+        if not s.wait_for("ask anything"):
+            fail("tools8cap: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("final calls were not executed", 20):
+            fail("tools8cap: the refusal note never appeared", s)
+        posts = stable_posts(s, "mock/tools8cap", 9, "tools8cap")
+        final = posts[8]
+        if users_of(final) != ["go"]:
+            fail(f"tools8cap: final users {users_of(final)!r}", s)
+        if len(tool_texts(final)) != 8:
+            fail("tools8cap: the final request lost round results", s)
+        if SETTLE_ROUND_CAP not in pane_text(s):
+            fail("tools8cap: the refusal row never rendered", s)
+        s.send(b"second\r")
+        if not s.wait_for("cap done", 10):
+            fail("tools8cap: the follow-up never answered", s)
+        posts = stable_posts(s, "mock/tools8cap", 10, "tools8cap", delay=0.3)
+        last = posts[9]
+        texts = tool_texts(last)
+        if len(texts) != 9 or texts[8] != SETTLE_ROUND_CAP:
+            fail(f"tools8cap: wire results {texts[7:]!r}", s)
+        if not texts[7].startswith("[file: round-8.txt"):
+            fail(f"tools8cap: round-8 result changed: {texts[7][:40]!r}", s)
+        if tool_ids(last) != ["r%d" % i for i in range(1, 10)]:
+            fail(f"tools8cap: wire call ids {tool_ids(last)!r}", s)
+        quit_ok(s, "tools8cap")
+        print("ok - tui the final response is refused by the round cap")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_capwrite():
+    cwd = tool_workdir("capwrite")
+    s = Session(
+        ["--url", URL, "--model", "mock/capwrite", "--no-mouse"], cwd=cwd
+    )
+    try:
+        if not s.wait_for("ask anything"):
+            fail("capwrite: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("final calls were not executed", 20):
+            fail("capwrite: the refusal note never appeared", s)
+        posts = stable_posts(s, "mock/capwrite", 9, "capwrite")
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("capwrite: the refused write executed", s)
+        if "[ Reject ]" in pane_text(s):
+            fail("capwrite: a permission card opened for a refused call", s)
+        s.send(b"second\r")
+        if not s.wait_for("capwrite done", 10):
+            fail("capwrite: the follow-up never answered", s)
+        posts = stable_posts(s, "mock/capwrite", 10, "capwrite", delay=0.3)
+        texts = tool_texts(posts[9])
+        if len(texts) != 9 or texts[8] != SETTLE_ROUND_CAP:
+            fail(f"capwrite: wire results {texts[8:]!r}", s)
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("capwrite: created.txt exists after the turn", s)
+        quit_ok(s, "capwrite")
+        print("ok - tui a final write call is refused and never runs")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_retrycap():
+    cwd = tool_workdir("retrycap")
+    s = Session(
+        ["--url", URL, "--model", "mock/retrycap", "--no-mouse"], cwd=cwd
+    )
+    try:
+        if not s.wait_for("ask anything"):
+            fail("retrycap: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("final calls were not executed", 20):
+            fail("retrycap: the first refusal note never appeared", s)
+        stable_posts(s, "mock/retrycap", 9, "retrycap")
+        mark = s.mark()
+        s.send(b"/retry\r")
+        if not s.wait_since(mark, "final calls were not executed", 25):
+            fail("retrycap: the retried turn never reached the cap", s)
+        posts = wait_posts("mock/retrycap", 18)
+        posts = stable_posts(s, "mock/retrycap", 18, "retrycap")
+        if users_of(posts[9]) != ["go"]:
+            fail(f"retrycap: the retry users {users_of(posts[9])!r}", s)
+        if tool_texts(posts[9]):
+            fail("retrycap: /retry kept the old tool history", s)
+        s.send(b"second\r")
+        if not s.wait_for("retry done", 10):
+            fail("retrycap: the follow-up never answered", s)
+        posts = stable_posts(s, "mock/retrycap", 19, "retrycap", delay=0.3)
+        texts = tool_texts(posts[18])
+        if len(texts) != 9 or texts[8] != SETTLE_ROUND_CAP:
+            fail(f"retrycap: wire results {texts[8:]!r}", s)
+        quit_ok(s, "retrycap")
+        print("ok - tui /retry resets the round cap and reruns the turn")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def case_ask8():
+    cwd = tool_workdir("ask8")
+    s = Session(["--url", URL, "--model", "mock/ask8", "--no-mouse"], cwd=cwd)
+    try:
+        if not s.wait_for("ask anything"):
+            fail("ask8: chat screen never appeared", s)
+        s.send(b"go\r")
+        if not s.wait_for("[ Reject ]", 20):
+            fail("ask8: the round-8 permission card never appeared", s)
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("ask8: created.txt exists before approval", s)
+        s.send(b"\x03")
+        if not s.wait_for("tool chain cancelled", 5):
+            fail("ask8: ctrl-c did not cancel the chain", s)
+        if SETTLE_CANCEL not in pane_text(s):
+            fail("ask8: the pending call was not settled", s)
+        posts = stable_posts(s, "mock/ask8", 8, "ask8")
+        if "final calls were not executed" in pane_text(s):
+            fail("ask8: a final request started after the cancel", s)
+        if os.path.exists(os.path.join(cwd, "created.txt")):
+            fail("ask8: created.txt exists after cancel", s)
+        s.send(b"second\r")
+        if not s.wait_for("ask8 done", 10):
+            fail("ask8: the follow-up never answered", s)
+        posts = stable_posts(s, "mock/ask8", 9, "ask8", delay=0.3)
+        texts = tool_texts(posts[8])
+        if len(texts) != 9:
+            fail(f"ask8: wire tool results {texts!r}", s)
+        for i in range(7):
+            if not texts[i].startswith("[file: round-%d.txt" % (i + 1)):
+                fail(f"ask8: round-{i + 1} result changed: {texts[i]!r}", s)
+        if not texts[7].startswith("[file: round-8.txt"):
+            fail(f"ask8: round-8 read result {texts[7]!r}", s)
+        if texts[8] != SETTLE_CANCEL:
+            fail(f"ask8: the pending result is {texts[8]!r}", s)
+        if tool_ids(posts[8]) != ["r%d" % i for i in range(1, 8)] + [
+            "a0",
+            "a1",
+        ]:
+            fail(f"ask8: wire call ids {tool_ids(posts[8])!r}", s)
+        quit_ok(s, "ask8")
+        print("ok - tui a round-8 cancel keeps results and skips the final request")
+    finally:
+        s.close()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
 TOOL_CASE_FUNCS = {
     "failcall": case_failcall,
     "ninecalls": case_ninecalls,
+    "ninecallsfrag": case_ninecallsfrag,
     "ask2": case_ask2,
     "deny2": case_deny2,
     "args": case_args,
     "badindex": case_badindex,
+    "tools8sum": case_tools8sum,
+    "tools8cap": case_tools8cap,
+    "capwrite": case_capwrite,
+    "retrycap": case_retrycap,
+    "ask8": case_ask8,
 }
 
 

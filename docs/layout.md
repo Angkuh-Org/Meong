@@ -112,12 +112,15 @@ outside-cwd reads only and never a protected path. `search` keeps a per-file
 check so a multi-path call cannot bypass the class gate. Results larger than
 16 KiB including the omission notice keep a head/tail inline and spill the full
 text under the cache directory as a hash-named 0600 file
-(`<call-id>-<content-hash>.txt`); a failed spill names no path. `chat.c` runs
-at most eight tool rounds; a cancel fills `[interrupted by user]` into every
-unanswered call position, a request failure fills
-`[request failed before tool execution; safe to retry]`, and a response over
-the 8-call cap settles its stored calls with the call-limit cause instead of
-an argument-size error.
+(`<call-id>-<content-hash>.txt`); a failed spill names no path. `chat.c`
+executes at most eight tool batches; after the eighth batch it makes one final
+request and refuses any calls in that response with a paired
+`[not run: tool round limit reached]` row. A cancelled chain fills
+`[interrupted by user]`; a request failure fills
+`[request failed before tool execution; safe to retry]`. The 9th+ call in one
+response is refused as a whole, not mislabeled as an argument-size failure,
+and each stored call gets
+`[not run: too many tool calls in one response (limit 8)]`.
 
 The permission card replaces the composer: 7 rows below 11 terminal rows, 8
 rows at 11–13 (a read stays at 8). A mutate card grows with its preview lines

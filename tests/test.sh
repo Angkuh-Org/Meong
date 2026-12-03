@@ -460,6 +460,36 @@ MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
     || fail "tui badindex settlement"
 ok "tools: a negative index settles with the index text"
 
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 45 python3 tests/python/tui_test.py "$URL" --case tools8sum \
+    || fail "tui tools8sum final round"
+ok "tools: the eighth batch is followed by one final answer"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 45 python3 tests/python/tui_test.py "$URL" --case tools8cap \
+    || fail "tui tools8cap round-cap refusal"
+ok "tools: a final-response call is refused by the round cap"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 30 python3 tests/python/tui_test.py "$URL" --case ninecallsfrag \
+    || fail "tui ninecallsfrag overflow count"
+ok "tools: fragmented overflow calls are counted once"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 45 python3 tests/python/tui_test.py "$URL" --case capwrite \
+    || fail "tui capwrite refusal"
+ok "tools: a refused final write is never executed"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 60 python3 tests/python/tui_test.py "$URL" --case retrycap \
+    || fail "tui retrycap rewind"
+ok "tools: /retry after the round cap reruns the turn"
+
+MEONG_CONFIG_DIR="$TMP/config" XDG_CACHE_HOME="$TMP/cache" \
+    timeout 40 python3 tests/python/tui_test.py "$URL" --case ask8 \
+    || fail "tui ask8 cancel"
+ok "tools: a round-8 cancel keeps results and skips the final request"
+
 if command -v tmux >/dev/null 2>&1; then
     BIN_ABS=$(readlink -f "$BIN")
     TMUX_SESS="Meong-gap-$$"
