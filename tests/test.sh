@@ -279,6 +279,15 @@ ok "layout: streaming cursor matches a full rebuild"
 
 # shellcheck disable=SC2086
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc -Isrc/ui \
+    -o "$TMP/layout_clear_test" \
+    tests/c/layout_clear_test.c $LAYOUT_SRCS $NC_LIBS \
+    || fail "layout clear test did not compile"
+"$TMP/layout_clear_test" >/dev/null \
+    || fail "a cleared display left a stale layout row"
+ok "layout: a cleared display is rebuilt before the next turn"
+
+# shellcheck disable=SC2086
+$HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc -Isrc/ui \
     -o "$TMP/layout_bench" tests/c/layout_bench.c $LAYOUT_SRCS $NC_LIBS \
     || fail "layout benchmark did not compile"
 "$TMP/layout_bench" stream 4096 64 >/dev/null \

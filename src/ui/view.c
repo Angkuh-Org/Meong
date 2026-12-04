@@ -617,6 +617,24 @@ static void layout_build(App *a) {
     a->last_layout = now_sec();
 }
 
+/*
+ * A new turn rebuilds from its user row, but only backwards.  A finished
+ * reply whose display was cleared (trim_trailing_ws -> md_reset frees
+ * Msg.disp) leaves layout_from = 0 for the next draw; drain_queue can start
+ * the next turn before that draw, so assigning its user row unconditionally
+ * would skip the cleared reply's rebuild and leave its rows pointing at
+ * freed bytes.  Lowering the cursor is cheap; raising it is a correctness
+ * bug.
+ */
+void layout_turn_start(App *a, int from) {
+    if (from < 0) {
+        from = 0;
+    }
+    if (a->layout_from > from) {
+        a->layout_from = from;
+    }
+}
+
 static void mark_relayout(App *a, int mi) {
     if (a->layout_from == 0 || a->layout_from > mi) {
         a->layout_from = mi;
@@ -711,6 +729,26 @@ static void md_attrs(const App *a, int pair, int attr, unsigned mask,
     }
     *out_pair = p;
     *out_attr = at;
+}
+
+/*
+ * md_clear/md_reset free Msg.disp while a->lines still holds the rows that
+ * pointed into it: dropping them is the next layout pass's job.  A read must
+ * never use a stale off/len against the live length, so clamp the window to
+ * what the buffer actually holds.  Negative values wrap in size_t and clamp
+ * to the end, which is safe and keeps the check to two compares.
+ */
+static void clamp_slice(int *off, int *len, size_t text_len) {
+    size_t o = (size_t)*off;
+    size_t n = (size_t)*len;
+    if (o > text_len) {
+        o = text_len;
+    }
+    if (n > text_len - o) {
+        n = text_len - o;
+    }
+    *off = (int)o;
+    *len = (int)n;
 }
 
 int draw_slice(App *a, int y, int x, const char *s, int off, int len,
@@ -1273,9 +1311,13 @@ void draw_chat(App *a, int rows, int cols) {
                                                   : sym_box_bl(a));
             draw_hrule(a, y, 3, maxx - 2);
             if (l->type == RL_CBOX_TOP && l->len > 0) {
+                int boff = l->off;
+                int blen = l->len;
+                clamp_slice(&boff, &blen,
+                            m->role == ROLE_ASSISTANT ? m->dlen : m->len);
                 wattrset(stdscr, pair_attr(a, P_FENCE));
                 mvaddstr(y, 4, " ");
-                draw_slice(a, y, 5, box, l->off, l->len, maxx,
+                draw_slice(a, y, 5, box, boff, blen, maxx,
                            a->color ? pair_attr(a, P_FENCE) : 0, 0, 0, 0,
                            NULL);
             }
@@ -1305,13 +1347,6 @@ void draw_chat(App *a, int rows, int cols) {
         const char *gut = sym_gutter(a);
         const char *text = m->text;
         if (m->role == ROLE_ASSISTANT) {
-            /* TODO(fix): this fallback can be read with l->len > 0, so
-             * draw_slice walks past the "" NUL.  ASan: 1-byte
-             * global-buffer-overflow in draw_slice (view.c:621) via
-             * draw_chat (view.c:1241), reproduced on HEAD and this branch
-             * in the slow-stream queue test; the plain suite is 79/79.
-             * Audit l->len vs dlen/disp across md_clear/md_reset and the
-             * incremental layout before adding a clamp. */
             text = m->disp ? m->disp : "";
         }
         int off = l->off;
@@ -1352,6 +1387,11 @@ void draw_chat(App *a, int rows, int cols) {
         if (l->type == RL_REASON && l->close) {
             tx++;
         }
+        size_t text_len = m->role == ROLE_ASSISTANT ? m->dlen : m->len;
+        if (l->type == RL_REASON) {
+            text_len = m->rlen;
+        }
+        clamp_slice(&off, &len, text_len);
         draw_slice(a, y, tx, text, off, len, maxx,
                    a->color ? pair_attr(a, text_pair) : 0, text_attr,
                    l->style, m->role == ROLE_ASSISTANT, &endx);

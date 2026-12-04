@@ -180,6 +180,7 @@ int chat_height(const App *a, int rows);
 void draw_scrollbar(App *a, int y0, int h, int rows, int cols);
 void draw_splash(App *a, int y0, int h, int cols);
 void draw_chat(App *a, int rows, int cols);
+void layout_turn_start(App *a, int from);
 int chat_click(App *a, int y);
 void chat_toggle_fold(App *a);
 int draw_slice(App *a, int y, int x, const char *s, int off, int len,
