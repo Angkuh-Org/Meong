@@ -696,6 +696,11 @@ static void test_read_file(const char *dir) {
     free(longf);
     free(pipe);
     free(boundary);
+    free(bulk);
+    free(btail);
+    free(latebin);
+    free(edge);
+    free(bmix);
     free(path);
 }
 

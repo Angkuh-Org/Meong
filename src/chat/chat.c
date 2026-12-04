@@ -457,7 +457,9 @@ int start_generation(App *a) {
     a->stream_failed = 0;
     int idx = msg_add(a, ROLE_ASSISTANT, "");
     a->gen_idx = idx;
-    /* Rebuild from the last user turn; a tool round's idx-1 is a tool row. */
+    /* Rebuild from the last user turn; a tool round's idx-1 is a tool row.
+     * Never raise a pending rebuild: the queue can drain here before the
+     * draw that a trimmed reply's layout_from = 0 was waiting for. */
     int from = 0;
     for (int i = idx - 1; i >= 0; i--) {
         if (a->msgs[i].role == ROLE_USER) {
@@ -465,7 +467,7 @@ int start_generation(App *a) {
             break;
         }
     }
-    a->layout_from = from;
+    layout_turn_start(a, from);
     Stream *s = NULL;
     /* TODO(perf): the chat stream still uses synchronous stream_start; only
      * the title stream uses stream_start_async. */
