@@ -13,7 +13,7 @@
 
 #define APP_NAME "Meong"
 #ifndef APP_VERSION
-#define APP_VERSION "0.21.0"
+#define APP_VERSION "0.21.1"
 #endif
 #define DEFAULT_MODEL "cc/deepseek/deepseek-v4.1-flash"
 
@@ -54,7 +54,9 @@ enum {
     STREAM_CAUSE_NONE,
     STREAM_CAUSE_ARGS,
     STREAM_CAUSE_INDEX,
-    STREAM_CAUSE_CALLS,
+    STREAM_CAUSE_CALLS, /* TODO(dead): never assigned since #34 moved the
+                           call cap to tool_overflow; the mapping arm in
+                           finish_generation is dead. */
 };
 
 /* ui/md.c owns the streaming markdown state hanging off Msg. */

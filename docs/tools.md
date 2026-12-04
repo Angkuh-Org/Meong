@@ -18,7 +18,7 @@ checks. A 2026-11-28 codegen pass replaced the per-line EOL memchr passes
 with a 16-byte-lane bulk counter after the requested range, so a 16 MiB
 LF read is 2.1× faster than the first A9-lite cut and 2.5% faster than
 `v0.20.0`. Release assets: aarch64 **205,080 B**, x86_64 **215,224 B**,
-both GLIBC 2.34; v0.21.0 is latest.
+both GLIBC 2.34; v0.21.1 is the current patch release.
 `MEONG_NO_MUTATE=1` / `--no-mutate` refuses both mutating tools for the run.
 
 | Tool | Arguments | Behavior |

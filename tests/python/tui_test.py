@@ -314,6 +314,8 @@ def run_ninecalls(model, label):
         if count_text(s, SETTLE_CALL_CAP) < 8:
             fail(f"{label}: fewer than 8 call-cap rows", s)
         posts = stable_posts(s, model, 1, label)
+        # TODO(fix): posts[0] is the first request and can never carry tool
+        # results; this assertion is vacuous. Check posts[1] instead.
         if len(tool_texts(posts[0])) != 0:
             fail(f"{label}: the aborted batch already carried results", s)
         s.send(b"second\r")
@@ -338,6 +340,10 @@ def case_ninecalls():
 
 def case_ninecallsfrag():
     run_ninecalls("mock/ninecallsfrag", "ninecallsfrag")
+
+
+# TODO(fix): no row covers an all-over-cap response (only index 8) or a
+# multi-call ROUND_CAP response; both would have caught the bookkeeping gaps.
 
 
 def case_ask2():

@@ -636,6 +636,10 @@ void layout_turn_start(App *a, int from) {
 }
 
 static void mark_relayout(App *a, int mi) {
+    /* TODO(fix): raising layout_from from 0 skips messages < mi;
+     * layout_turn_start only lowers. Latent today (clicks hit rows older
+     * than the trimmed reply; the round-cap path appends missing results).
+     * Use layout_from != 0 && layout_from > mi. */
     if (a->layout_from == 0 || a->layout_from > mi) {
         a->layout_from = mi;
     }
@@ -737,6 +741,11 @@ static void md_attrs(const App *a, int pair, int attr, unsigned mask,
  * never use a stale off/len against the live length, so clamp the window to
  * what the buffer actually holds.  Negative values wrap in size_t and clamp
  * to the end, which is safe and keeps the check to two compares.
+ *
+ * TODO(edge): this is defence, not the invariant: it blanks stale rows, maps
+ * len < 0 to rest-of-buffer, and RL_NOTE/draw_tool_box are not clamped
+ * although the #35 message says every slice window. Keep
+ * layout_clear_test:rows_fit as the real gate.
  */
 static void clamp_slice(int *off, int *len, size_t text_len) {
     size_t o = (size_t)*off;

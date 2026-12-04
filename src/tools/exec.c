@@ -1433,6 +1433,16 @@ static uint64_t fnv1a64(const char *s, size_t n) {
 
 /* ---- bounding ----------------------------------------------------------- */
 
+/* Decimal width of a size_t, matching snprintf("%zu") with no grouping. */
+static size_t dec_digits(size_t v) {
+    size_t n = 1;
+    while (v >= 10) {
+        v /= 10;
+        n++;
+    }
+    return n;
+}
+
 static void sanitize_id(const char *id, char *out, size_t cap) {
     size_t n = 0;
     for (const char *p = id ? id : ""; *p && n + 1 < cap; p++) {
@@ -1493,6 +1503,26 @@ int tool_bound_result(const char *call_id, const char *text, size_t len,
     size_t tail = TOOL_INLINE_MAX - BOUND_HEAD;
     size_t nlen = 0;
     size_t omitted = len - head - tail;
+    /* The notice is part of the cap, so its width feeds back into head/tail.
+     * Compute that width instead of formatting the notice up to 16 times:
+     * the literal minus its two conversions plus the decimal digits of
+     * `omitted` (and the path length when the spill succeeded) is exactly
+     * what snprintf(NULL, 0, ...) returns. */
+#define NOTICE_SPILLED                                                        \
+    "\n\n[... %zu bytes omitted; full output: %s ...]\n\n"
+#define NOTICE_FAILED                                                         \
+    "\n\n[... %zu bytes omitted; full output unavailable (spill failed) ...]\n\n"
+#define NOTICE_NODIR                                                          \
+    "\n\n[... %zu bytes omitted; no spill dir ...]\n\n"
+    size_t notice_base;
+    if (spilled) {
+        notice_base = sizeof NOTICE_SPILLED - 1 - (sizeof "%zu" - 1) -
+                      (sizeof "%s" - 1) + strlen(path);
+    } else if (have_dir) {
+        notice_base = sizeof NOTICE_FAILED - 1 - (sizeof "%zu" - 1);
+    } else {
+        notice_base = sizeof NOTICE_NODIR - 1 - (sizeof "%zu" - 1);
+    }
     for (int pass = 0; pass < 8; pass++) {
         size_t cut = TOOL_INLINE_MAX - nlen;
         head = cut / 5;
@@ -1500,23 +1530,7 @@ int tool_bound_result(const char *call_id, const char *text, size_t len,
         head = utf8_floor(text, head, len);
         tail = len - utf8_ceil(text, len - tail, len);
         omitted = len - head - tail;
-        size_t n2;
-        if (spilled) {
-            n2 = (size_t)snprintf(NULL, 0,
-                                  "\n\n[... %zu bytes omitted; full output: "
-                                  "%s ...]\n\n",
-                                  omitted, path);
-        } else if (have_dir) {
-            n2 = (size_t)snprintf(NULL, 0,
-                                  "\n\n[... %zu bytes omitted; full output "
-                                  "unavailable (spill failed) ...]\n\n",
-                                  omitted);
-        } else {
-            n2 = (size_t)snprintf(NULL, 0,
-                                  "\n\n[... %zu bytes omitted; no spill dir "
-                                  "...]\n\n",
-                                  omitted);
-        }
+        size_t n2 = notice_base + dec_digits(omitted);
         if (n2 == nlen) {
             break;
         }
@@ -1525,15 +1539,11 @@ int tool_bound_result(const char *call_id, const char *text, size_t len,
 
     buf_add(out, text, head);
     if (spilled) {
-        buf_printf(out, "\n\n[... %zu bytes omitted; full output: %s ...]\n\n",
-                   omitted, path);
+        buf_printf(out, NOTICE_SPILLED, omitted, path);
     } else if (have_dir) {
-        buf_printf(out, "\n\n[... %zu bytes omitted; full output unavailable "
-                        "(spill failed) ...]\n\n",
-                   omitted);
+        buf_printf(out, NOTICE_FAILED, omitted);
     } else {
-        buf_printf(out, "\n\n[... %zu bytes omitted; no spill dir ...]\n\n",
-                   omitted);
+        buf_printf(out, NOTICE_NODIR, omitted);
     }
     buf_add(out, text + len - tail, tail);
     return TOOL_OK;

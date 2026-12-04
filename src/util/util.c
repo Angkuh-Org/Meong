@@ -148,8 +148,21 @@ static int utf8_seq_len(const unsigned char *p, size_t n) {
 void buf_json_str(Buf *b, const char *s, size_t len) {
     static const char hex[] = "0123456789abcdef";
     buf_addc(b, '"');
-    for (size_t i = 0; i < len; i++) {
+    for (size_t i = 0; i < len;) {
         unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c < 0x80 && c != '"' && c != '\\') {
+            size_t run = i + 1;
+            while (run < len) {
+                unsigned char d = (unsigned char)s[run];
+                if (d < 0x20 || d >= 0x80 || d == '"' || d == '\\') {
+                    break;
+                }
+                run++;
+            }
+            buf_add(b, s + i, run - i);
+            i = run;
+            continue;
+        }
         switch (c) {
         case '"': buf_adds(b, "\\\""); break;
         case '\\': buf_adds(b, "\\\\"); break;
@@ -162,8 +175,6 @@ void buf_json_str(Buf *b, const char *s, size_t len) {
             if (c < 0x20) {
                 char tmp[7] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15], 0};
                 buf_adds(b, tmp);
-            } else if (c < 0x80) {
-                buf_addc(b, (char)c);
             } else {
                 int k = utf8_seq_len((const unsigned char *)s + i, len - i);
                 if (k > 0) {
@@ -174,6 +185,7 @@ void buf_json_str(Buf *b, const char *s, size_t len) {
                 }
             }
         }
+        i++;
     }
     buf_addc(b, '"');
 }

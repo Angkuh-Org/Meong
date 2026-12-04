@@ -102,7 +102,10 @@ int tool_accum_add(ToolAccum *ta, int has_index, int index,
             slot = find_free(ta);
         }
     } else if (!ta->whole && name_len == 0 && args_len > 0) {
-        /* A nameless, id-less, index-less fragment continues the last call. */
+        /* A nameless, id-less, index-less fragment continues the last call.
+         * TODO(edge): a 9th call's fragment appends to slot 7 instead of
+         * being dropped; harmless while an overflow refuses the whole
+         * batch, but partial execution would run concatenated args. */
         slot = find_last_used(ta);
         if (slot < 0) {
             slot = find_free(ta);
