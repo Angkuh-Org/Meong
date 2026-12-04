@@ -203,6 +203,9 @@ static int accum_failed(App *a, int r, int has_index, int index,
     if (r == TOOL_ACCUM_FULL) {
         if (has_index && index >= TOOL_MAX_CALLS) {
             int bit = index - TOOL_MAX_CALLS;
+            /* TODO(fix): bit >= 32 (index >= 40) collapses to one dropped
+             * call; a 41+ call batch reports 32. Live probe mock/x40: 1
+             * vs 2. Widen the mask or saturate the note. */
             if (bit < 32) {
                 if (!(a->tool_over_mask & (1u << bit))) {
                     a->tool_over_mask |= 1u << bit;
@@ -218,6 +221,8 @@ static int accum_failed(App *a, int r, int has_index, int index,
         }
         return 0;
     }
+    /* TODO(fix): every later failure overwrites stream_cause; ARGS then
+     * INDEX settles as INDEX. Keep the first cause. */
     if (r == TOOL_ACCUM_INDEX) {
         a->stream_cause = STREAM_CAUSE_INDEX;
         snprintf(a->stream_err, sizeof a->stream_err,
@@ -339,6 +344,10 @@ static int parse_tool_calls(App *a, JDoc *d, int delta) {
         }
         int r = tool_accum_add(&a->tool_accum, has_idx, idx, id.p, id.len,
                                name.p, name.len, args.p, args.len);
+        /* TODO(fix): name.len is read after buf_free() below, so the jsmn
+         * path always passes 0; a 9+ index-less delta reports 1 dropped
+         * instead of N. Capture name.len before the frees. Live probe
+         * mock/xless9: 1 vs 2. */
         buf_free(&id);
         buf_free(&name);
         buf_free(&args);
@@ -582,6 +591,9 @@ static void fill_tool_result(App *a, int idx, int state, const char *text,
     m->tool_sec = sec;
     m->tool_bytes = bytes;
     m->tool_lines = lines;
+    /* TODO(fix): raising layout_from from 0 skips messages < idx;
+     * layout_turn_start only lowers. Latent: the round-cap path appends
+     * missing results. Use layout_from != 0 && layout_from > idx. */
     if (a->layout_from == 0 || a->layout_from > idx) {
         a->layout_from = idx;
     }
@@ -599,7 +611,8 @@ enum {
     SETTLE_ARGS_CAP,
     SETTLE_INDEX,
     SETTLE_ABORTED,
-    SETTLE_STARTED,
+    SETTLE_STARTED, /* TODO(edge): reserved for exec with a started flag;
+                       no producer today. */
 };
 
 static const char *settle_text(int cause) {
@@ -986,6 +999,10 @@ int finish_generation(App *a, int ok) {
                     "executed");
             return 1;
         }
+        /* TODO(fix): an all-over-cap response stores no calls, so
+         * had_calls is false and this branch never runs; only the
+         * "empty reply" overlay appears. Check tool_overflow before
+         * had_calls. Live probe mock/xonly8. */
         if (overflow > 0) {
             char note[96];
             settle_tool_calls(a, msg_idx, SETTLE_CALL_CAP);
@@ -1013,9 +1030,10 @@ void cancel_generation(App *a) {
         int msg_idx = a->gen_idx;
         m->streaming = 0;
         if (m->ncalls > 0) {
-            /* Unreachable today: calls move into m->calls only in
+            /* TODO(dead): unreachable: calls move into m->calls only in
              * finish_generation(), after streaming has stopped. Kept as a
-             * defensive settle if a future stream path commits early. */
+             * defensive settle if a future stream path commits early;
+             * otherwise delete SETTLE_ABORTED. */
             settle_tool_calls(a, msg_idx, SETTLE_ABORTED);
         } else if (m->len == 0 && m->rlen == 0) {
             m->role = ROLE_NOTE;
