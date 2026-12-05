@@ -92,9 +92,9 @@ changed after the ask, and a create that would replace an existing file.
 `MEONG_NO_MUTATE=1` or `--no-mutate` refuses `edit` and `write` for the whole
 run; it outranks `--allow-writes`, a session grant, and a one-call approval.
 `--yolo` covers outside-cwd reads only and no longer reads a protected path
-(`.ssh`, `.git`, `.env`, `.paig`, …). `--allow-exec` is the separate opt-out
-for the future exec class. Permission, protected paths, display details, and
-output bounds: [`tools.md`](tools.md).
+(`.ssh`, `.git`, `.env`, `.paig`, …). No exec tool ships in v1, so there is no
+exec opt-out. Permission, protected paths, display details, and output bounds:
+[`tools.md`](tools.md).
 
 ## Configuration
 

@@ -630,8 +630,10 @@ static size_t perm_args_text(const App *a, const ToolCall *call, char *out,
 }
 
 static void perm_button(const App *a, int y, int x, int bw,
-                        const char *label, int sel) {
-    if (sel) {
+                        const char *label, int sel, int disabled) {
+    if (disabled) {
+        wattrset(stdscr, pair_attr(a, P_PANEL_DIM));
+    } else if (sel) {
         attr_t sa = a->color ? pair_attr(a, P_SEL) : (attr_t)A_REVERSE;
         wattrset(stdscr, sa);
         mvhline(y, x, ' ', bw);
@@ -790,7 +792,8 @@ static __attribute__((noinline, cold)) void perm_draw(App *a, int rows,
         int bw = (int)strlen(labels[i]) + 4;
         a->perm_btn_x0[i] = bx;
         a->perm_btn_x1[i] = bx + bw - 1;
-        perm_button(a, by, bx, bw, labels[i], a->perm_sel == i);
+        perm_button(a, by, bx, bw, labels[i], a->perm_sel == i,
+                    i != 1 && !perm_ask_approvable(&a->perm_ask));
         bx += bw + gap;
     }
     for (int i = nbtn; i < 3; i++) {
@@ -800,7 +803,10 @@ static __attribute__((noinline, cold)) void perm_draw(App *a, int rows,
 
     const char *hint;
     char hintbuf[80];
-    if (nbtn != 3) {
+    if (!perm_ask_approvable(&a->perm_ask)) {
+        hint = a->unicode ? "truncated · reject only"
+                          : "truncated | reject only";
+    } else if (nbtn != 3) {
         snprintf(hintbuf, sizeof hintbuf, "%s%s", wlabel,
                  a->unicode ? " · arrows choose · enter"
                             : " | arrows choose | enter");

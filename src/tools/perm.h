@@ -175,4 +175,7 @@ enum PermDecision perm_decide(const PermPolicy *p, PermReq *r);
 void perm_fill_ask(ToolAsk *ask, const PermReq *req);
 void perm_ask_clear(ToolAsk *ask);
 
+/* 0 when the card would hide bytes the human must read before approving. */
+int perm_ask_approvable(const ToolAsk *ask);
+
 #endif

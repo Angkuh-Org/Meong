@@ -255,6 +255,13 @@ static void test_ask(const char *cwd, const char *outside) {
     ok(ask.text_truncated == 1 && strlen(ask.text) == TOOL_ASK_TEXT_MAX - 1,
        "a long preview is marked truncated");
     ok(ask.text_len == strlen(big), "the full preview length is retained");
+    ok(perm_ask_approvable(&ask) == 0,
+       "a truncated ask cannot be approved");
+
+    PermReq complete = {.action = TOOL_ACT_READ, .tool = "read_file",
+                        .path = "notes.txt"};
+    perm_fill_ask(&ask, &complete);
+    ok(perm_ask_approvable(&ask) == 1, "a complete ask is approvable");
 
     perm_ask_clear(&ask);
     ok(ask.tool[0] == '\0' && ask.path[0] == '\0' && ask.text[0] == '\0',

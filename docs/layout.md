@@ -107,8 +107,8 @@ top-level path, denies a protected path, runs the prepare hook, then calls the
 gate before the handler. `perm.c` holds the pure policy, the protected list,
 the dirfd mutation resolver, and the identity comparison. A read path inside
 the cwd runs, an outside path asks the TUI; `mutate`/`exec` always ask unless
-the matching `--allow-writes`/`--allow-exec` is set. `--yolo` covers
-outside-cwd reads only and never a protected path. `search` keeps a per-file
+the matching `--allow-writes` is set; `exec` is reserved and has no opt-out.
+`--yolo` covers outside-cwd reads only and never a protected path. `search` keeps a per-file
 check so a multi-path call cannot bypass the class gate. Results larger than
 16 KiB including the omission notice keep a head/tail inline and spill the full
 text under the cache directory as a hash-named 0600 file
