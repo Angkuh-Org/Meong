@@ -90,6 +90,14 @@ static void pet_meong(App *a) {
 }
 
 static void perm_move(App *a, int dir) {
+    /* A truncated ask has bytes the human cannot read; only Reject is legal. */
+    if (!perm_ask_approvable(&a->perm_ask)) {
+        if (a->perm_sel != 1) {
+            a->perm_sel = 1;
+            a->dirty = 1;
+        }
+        return;
+    }
     /* Clamp: a left press on Allow must not roll into Always. */
     int max = a->perm_ask.action == TOOL_ACT_READ ? 2 : 1;
     int sel = a->perm_sel + dir;
@@ -105,6 +113,9 @@ static void perm_move(App *a, int dir) {
 }
 
 static void perm_choose(App *a, int sel) {
+    if (sel != 1 && !perm_ask_approvable(&a->perm_ask)) {
+        return;
+    }
     a->perm_sel = sel;
     if (resume_tool_calls(a, sel != 1, sel == 2)) {
         drain_queue(a);
@@ -656,9 +667,6 @@ static int tui_main(const Options *o) {
     }
     if (o->allow_writes || env_true("MEONG_ALLOW_WRITES")) {
         a.base_perms |= PERM_ALLOW_WRITES;
-    }
-    if (o->allow_exec) {
-        a.base_perms |= PERM_ALLOW_EXEC;
     }
     if (o->no_mutate || env_true("MEONG_NO_MUTATE")) {
         a.base_perms |= PERM_NO_MUTATE;

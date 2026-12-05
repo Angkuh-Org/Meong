@@ -444,6 +444,10 @@ void perm_ask_clear(ToolAsk *ask) {
     }
 }
 
+int perm_ask_approvable(const ToolAsk *ask) {
+    return ask && !ask->text_truncated;
+}
+
 void perm_fill_ask(ToolAsk *ask, const PermReq *req) {
     if (!ask || !req) {
         return;

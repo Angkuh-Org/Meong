@@ -325,11 +325,14 @@ static void test_truncated_preview(const char *dir) {
     char err[512];
     int rc = run_edit(path, old, "X", 0, auth_ask, NULL, &out, &ask, err,
                       sizeof err);
-    ok(rc == TOOL_NEED_PERM && ask.text_truncated == 1,
-       "an over-budget preview is marked truncated");
-    ok(ask.text_len == 512, "a truncated preview reports the cap length");
-    ok(strstr(ask.text, "...") != NULL,
-       "a truncated preview keeps a visible marker");
+    ok(rc == TOOL_NEED_PERM && ask.text_truncated == 0,
+       "an over-budget preview is fitted instead of silently truncated");
+    ok(ask.text_len < TOOL_ASK_TEXT_MAX,
+       "a fitted preview stays inside the card budget");
+    ok(ask.text_len >= 24 &&
+           strcmp(ask.text + ask.text_len - 24,
+                  "\n... (preview truncated)") == 0,
+       "a fitted preview ends with the explicit omission marker");
     char buf[1024];
     ok(slurp(path, buf, sizeof buf) == (int)(o + 1) &&
            memcmp(buf, content, o + 1) == 0,

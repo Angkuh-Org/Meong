@@ -66,6 +66,9 @@ static size_t sanitize_line(const char *s, size_t n, char *out, size_t cap) {
 
 #define PREVIEW_LINE_MAX 256
 #define PREVIEW_DIFF_LINES 3
+/* The whole-preview omission marker must stay inside the 512 B card budget. */
+#define PREVIEW_OMIT "\n... (preview truncated)"
+#define PREVIEW_OMIT_LEN (sizeof PREVIEW_OMIT - 1)
 
 typedef struct {
     const char *p;
@@ -104,13 +107,11 @@ static void pv_put(char *buf, size_t cap, size_t *len, const char *s, size_t n,
     if (*trunc) {
         return;
     }
-    if (*len + n + 2 > cap) {
-        if (*len && *len + 4 <= cap) {
-            buf[(*len)++] = '\n';
-            memcpy(buf + *len, "...", 3);
-            *len += 3;
-            buf[*len] = '\0';
-        }
+    size_t need = *len + (*len ? 1 : 0) + n + 1;
+    if (need + PREVIEW_OMIT_LEN > cap) {
+        memcpy(buf + *len, PREVIEW_OMIT, PREVIEW_OMIT_LEN);
+        *len += PREVIEW_OMIT_LEN;
+        buf[*len] = '\0';
         *trunc = 1;
         return;
     }
@@ -214,7 +215,7 @@ static void build_preview(const char *path, const char *old, size_t old_len,
         snprintf(more, sizeof more, "+... (+%zu lines)", added - show);
         pv_put(buf, cap, &len, more, strlen(more), trunc);
     }
-    *out_len = *trunc ? cap : len;
+    *out_len = len;
 }
 
 static size_t find_matches(const char *hay, size_t hlen, const char *needle,

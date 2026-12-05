@@ -60,10 +60,17 @@ ok "rulebook: loc-per-file law bites"
 "$BIN" --help >"$TMP/help" 2>&1 || fail "meong --help failed"
 grep -q -- '--yolo' "$TMP/help" \
     && grep -q -- '--allow-writes' "$TMP/help" \
-    && grep -q -- '--allow-exec' "$TMP/help" \
     && grep -q -- '--no-mutate' "$TMP/help" \
     || fail "permission flags missing from --help"
-ok "cli: permission flags are documented"
+if grep -q -- '--allow-exec' "$TMP/help"; then
+    fail "--help advertises the removed --allow-exec flag"
+fi
+if timeout 5 "$BIN" --allow-exec >"$TMP/noexec" 2>&1; then
+    fail "--allow-exec was accepted after removal"
+fi
+grep -q -- 'unknown option --allow-exec' "$TMP/noexec" \
+    || fail "--allow-exec rejection did not name the option"
+ok "cli: permission flags are documented, no --allow-exec"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/json_skip_test" \
@@ -315,6 +322,15 @@ PY
 mkdir -p "$TMP/edit"
 printf 'alpha\nbeta\ngamma\n' >"$TMP/edit/notes.txt"
 export MOCK_EDIT_ARGS="{\"path\":\"$TMP/edit/notes.txt\",\"old_string\":\"beta\\ngamma\",\"new_string\":\"BETA\\nGAMMA\"}"
+python3 - "$TMP/edit/long.txt" >"$TMP/edit/long.args" <<'PY'
+import json, sys
+line = "A" * 200
+old = "\n".join([line] * 4)
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(old + "\n")
+print(json.dumps({"path": sys.argv[1], "old_string": old, "new_string": "X"}))
+PY
+export MOCK_EDIT_LONG_ARGS="$(cat "$TMP/edit/long.args")"
 
 mkdir -p "$TMP/write"
 printf 'old\n' >"$TMP/write/exists.txt"
@@ -2326,6 +2342,54 @@ PY
     cmp -s "$TMP/edit/notes.txt" "$TMP/edit/expected" \
         || fail "edit y did not write the expected bytes"
     ok "edit card allows with y and writes the expected bytes"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    TMUX_SESS="Meong-edit-long-$$"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    tmux new-session -d -s "$TMUX_SESS" -x 90 -y 26 -c "$PWD" \
+        "env TERM=xterm-256color LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+         MEONG_CONFIG_DIR='$TMP/config' XDG_CACHE_HOME='$TMP/cache' \
+         '$BIN_ABS' --url '$URL' --model mock/edit-long --no-mouse"
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'ask anything'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    tmux send-keys -l -t "$TMUX_SESS" 'go'
+    tmux send-keys -t "$TMUX_SESS" Enter
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq '[ Reject ]'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq '... (preview truncated)' \
+        || fail "long edit card hid the fitted preview marker"
+    printf '%s\n' "$pane" | grep -Fq '[ Allow ]' \
+        || fail "long edit card lost the allow button"
+    tmux send-keys -t "$TMUX_SESS" y
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'tool said: OK: edited'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    printf 'X\n' >"$TMP/edit/long.expected"
+    cmp -s "$TMP/edit/long.txt" "$TMP/edit/long.expected" \
+        || fail "long edit y did not write the expected bytes"
+    ok "long edit card shows the truncation marker and allows with y"
     tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
     TMUX_SESS=""
 

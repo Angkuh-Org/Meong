@@ -18,7 +18,14 @@ checks. A 2026-11-28 codegen pass replaced the per-line EOL memchr passes
 with a 16-byte-lane bulk counter after the requested range, so a 16 MiB
 LF read is 2.1× faster than the first A9-lite cut and 2.5% faster than
 `v0.20.0`. Release assets: aarch64 **205,080 B**, x86_64 **215,224 B**,
-both GLIBC 2.34; v0.21.1 is the current patch release.
+both GLIBC 2.34; the v0.21.1 register patch followed.
+
+**Status 2026-12-05: v0.21.2 ships the card truncation guard.** The edit
+preview now fits the 512 B field and ends with `... (preview truncated)`
+instead of cutting a line; an ask whose text cannot fit is not approvable
+(only Reject is offered); `--allow-exec` is removed; `TOOL_POLICY` is 426 B
+`09f17bd5…` and names all six tools. Local unstamped build **210,568 B**,
+suite **122/122**.
 `MEONG_NO_MUTATE=1` / `--no-mutate` refuses both mutating tools for the run.
 
 | Tool | Arguments | Behavior |
@@ -120,9 +127,9 @@ model's tool-name string.
   no-replace create primitive. `MEONG_NO_MUTATE=1` or `--no-mutate` is a hard
   deny for the class: it outranks `--allow-writes`, a session mutate grant, and
   a one-call approval. A protected path still reports its specific refusal.
-- **`exec`** (a future allowlisted `run`): always asks, even inside the cwd.
-  `--allow-exec` is the explicit opt-out; it only covers allowlisted commands,
-  never a free shell.
+- **`exec`** (reserved; no exec tool ships in v1): always asks, even inside
+  the cwd. The class is wired in the policy and tests, but no command is
+  registered and `--allow-exec` does not exist.
 - `--yolo` or `MEONG_YOLO=1` allows **reads outside the cwd only**. It does
   not unlock mutate or exec, and it does not read a protected path.
   `MEONG_YOLO=0`/`false` means off.
@@ -158,9 +165,14 @@ three removed and three added lines of the changed block, with
 content line, with `... K lines not shown` between them. Short terminals show
 the header plus fewer lines.
 
-The card is a confirmation, not a sandbox. `--yolo`, `--allow-writes`, and
-`--allow-exec` are standing opt-outs: they carry the same credential risk as
-running the action yourself. `--allow-writes` still cannot touch a protected
+The card never accepts Allow for an ask whose text is truncated; only Reject
+is available. The `edit` preview fits its 512-byte field and ends with
+`... (preview truncated)` instead of cutting a line; a future exec command
+must fit or be denied.
+
+The card is a confirmation, not a sandbox. `--yolo` and `--allow-writes` are
+standing opt-outs: they carry the same credential risk as running the action
+yourself. `--allow-writes` still cannot touch a protected
 path or a linked/foreign-owned target; `--yolo` cannot read a protected path.
 `MEONG_NO_MUTATE=1` / `--no-mutate` is the field kill switch: it refuses
 `edit` and `write` for the whole run and outranks every allow bit.

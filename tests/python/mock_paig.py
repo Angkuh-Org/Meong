@@ -135,6 +135,7 @@ CAPABILITIES = {
 CAPABILITIES["mock/tools-session"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/edge"] = dict(CAPABILITIES["mock/tools"])
 CAPABILITIES["mock/edit"] = dict(CAPABILITIES["mock/tools-multi"])
+CAPABILITIES["mock/edit-long"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-create"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-overwrite"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-existing"] = dict(CAPABILITIES["mock/tools-multi"])
@@ -167,6 +168,10 @@ EDIT_ARGS = os.environ.get(
     "MOCK_EDIT_ARGS",
     '{"path":"/tmp/meong-card.txt","old_string":"beta","new_string":"BETA"}',
 )
+EDIT_LONG_ARGS = os.environ.get(
+    "MOCK_EDIT_LONG_ARGS",
+    '{"path":"/tmp/meong-card-long.txt","old_string":"beta","new_string":"X"}',
+)
 WRITE_CREATE_ARGS = os.environ.get(
     "MOCK_WRITE_CREATE_ARGS",
     '{"path":"/tmp/meong-write-new.txt","content":"created\\n"}',
@@ -190,6 +195,7 @@ TOOL_CONTRACT = {
     "mock/edge": [(TOOL_CALL_ID, TOOL_NAME)],
     "mock/tools-frag": [(TOOL_CALL_ID, TOOL_NAME)],
     "mock/edit": [(TOOL_CALL_ID, "edit")],
+    "mock/edit-long": [(TOOL_CALL_ID, "edit")],
     "mock/write-create": [(TOOL_CALL_ID, "write")],
     "mock/write-overwrite": [(TOOL_CALL_ID, "write")],
     "mock/write-existing": [(TOOL_CALL_ID, "write")],
@@ -1128,7 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
                     sse_frame(usage_obj(model)),
                     b"data: [DONE]\n\n",
                 ]
-            elif model == "mock/edit":
+            elif model in ("mock/edit", "mock/edit-long"):
+                edit_args = EDIT_ARGS if model == "mock/edit" else EDIT_LONG_ARGS
                 frames = [
                     sse_frame(
                         chunk_obj(
@@ -1141,7 +1148,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "type": "function",
                                         "function": {
                                             "name": "edit",
-                                            "arguments": EDIT_ARGS,
+                                            "arguments": edit_args,
                                         },
                                     }
                                 ]
