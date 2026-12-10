@@ -264,17 +264,7 @@ static int msg_append_buf(char **buf, size_t *len, size_t *cap, size_t *chars,
     *len += n;
     (*buf)[*len] = '\0';
     if (chars) {
-        for (size_t i = 0; i < n;) {
-            wchar_t wc;
-            int k = utf8_next(s + i, n - i, &wc);
-            if (k <= 0) {
-                break;
-            }
-            if (wc != '\n' && wc != '\r') {
-                (*chars)++;
-            }
-            i += (size_t)k;
-        }
+        *chars += utf8_count_chars(s, n);
     }
     return 0;
 }

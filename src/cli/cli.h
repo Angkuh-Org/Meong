@@ -17,6 +17,7 @@ typedef struct {
     int no_color;
     int yolo;
     int allow_writes;
+    int no_exec;
     int no_mutate;
     int help;
     int version;

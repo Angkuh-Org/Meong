@@ -1,9 +1,10 @@
 # Tools
 
-Meong's TUI exposes six tools: four **read-only** (`read_file`, `search`,
-`list_dir`, `glob`) and two mutating (`edit`, `write`). They are sent only when
-the selected model reports `supports_function_calling: true`; `--oneshot` does
-not send a `tools` array. There is no shell or delete tool yet.
+Meong's TUI exposes seven tools: four **read-only** (`read_file`, `search`,
+`list_dir`, `glob`), two mutating (`edit`, `write`), and one **exec**
+(`shell`). They are sent only when the selected model reports
+`supports_function_calling: true`; `--oneshot` does not send a `tools` array.
+There is no delete tool.
 
 **Status 2026-11-28: Phase 7A A9-lite ships in v0.21.0; both release
 legs passed 108/108.** Phase 5 `glob` ships in v0.20.0; live gate PASS. Phase 4 remains the
@@ -28,6 +29,28 @@ instead of cutting a line; an ask whose text cannot fit is not approvable
 suite **122/122**.
 `MEONG_NO_MUTATE=1` / `--no-mutate` refuses both mutating tools for the run.
 
+**Phase 7C shell — shipped in v0.22.0.** It is a card-only exec tool: one
+`command` string, `/bin/bash --noprofile --norc -c`, fixed cwd, a scrubbed
+environment, a fixed 900 s timeout, 16 KiB inline output plus a 0600 spill,
+and `MEONG_NO_EXEC` / `--no-exec` as the hard deny. The 16-byte command ticket
+binds one approval to the exact command, cwd, shell, and child environment;
+the card shows the exact command and is reject-only when it cannot show every
+byte. **It is not sandboxed:** one approval executes arbitrary code in the
+current tree, as this uid, with this filesystem/network/process access. The
+card is the only control; coverage counts are not a safety rate.
+
+**Historical gate evidence, not a release claim.** The 2026-12-06 gate and
+the 2026-12-08 rebaseline were local-only runs under `docs/research/phase7c/`.
+They recorded 108 gate rows and a 131-check suite on those frozen trees, with
+`cc/deepseek/deepseek-v4.1-flash-fast` substituted after the original
+`opencode-go/deepseek-v4.1-flash` route returned HTTP 403. Their binary sizes,
+hashes, and row counts describe those trees, not this release; a later
+`src/`, `tests/`, `build.sh`, or `tests/test.sh` change invalidates those
+numbers and requires a re-freeze plus re-run. Per owner instruction
+`docs/research/phase7c/gate.json` stays byte-for-byte at the 12-06 manifest.
+The 12-08 manifests, arm ledger, and captures remain local-only under
+`docs/research/phase7c/raw/`.
+
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `read_file` | `path`, `start_line?`, `end_line?` | Metadata + range; default 400 lines; mode/EOL/range bytes/longest line |
@@ -36,6 +59,7 @@ suite **122/122**.
 | `glob` | `pattern`, `path` | Filename match; `**` recursive; files only; sorted |
 | `edit` | `path`, `old_string`, `new_string`, `replace_all?` | Exact-unique replace; atomic; mutating |
 | `write` | `path`, `content`, `overwrite?` | Create-only default; atomic; mutating |
+| `shell` | `command` | One exact bash command; card-only; exec; no sandbox |
 
 Details:
 
@@ -92,6 +116,35 @@ Details:
   Identical bytes return `OK: unchanged` after approval without replacing the
   inode. The result is `OK: created path (N B)`, `OK: overwrote path (M -> N B)`,
   or `OK: unchanged path (N B)`; content is never echoed.
+- `shell` runs exactly one model-supplied string with
+  `/bin/bash --noprofile --norc -c` in the fixed working directory. There is
+  no argv array, no separate cwd/env/timeout argument, and no persistent
+  shell: `cd` inside one command does not affect the next. The command is
+  capped at **511 bytes** because the card has one 512-byte text field; a
+  longer command is refused before the card. It must be one printable line:
+  C0 controls (including newline, tab, and ESC) and DEL are refused, so the
+  card cannot hide bytes; use `&&` or write a script for multiple steps. The child gets stdin
+  `/dev/null`, one merged stdout/stderr pipe, its own process group, a fixed
+  **900 s** deadline, `SIGTERM` then a 2 s grace then `SIGKILL` to the group,
+  `PR_SET_NO_NEW_PRIVS`, `PR_SET_PDEATHSIG`, `RLIMIT_CORE=0`, and a scrubbed
+  environment: `PATH` (the parent's value), `HOME`, `TERM`, `LANG`, `LC_ALL`,
+  `TMPDIR`, `USER`, `LOGNAME`, `SHELL`; `MEONG_*` and provider credentials
+  are not passed. `LANG` falls back to `C.UTF-8` only when neither locale is
+  set. Output is sanitized (ESC/C0 stripped, invalid UTF-8 replaced), captured
+  up to 1 MiB, and bounded to 16 KiB inline plus a 0600 spill. The result
+  starts with `exit: N` (or `exit: signal N`, `exit: timeout (900 s)`) and a
+  `ms | bytes | lines` line, then the output body. A live command runs
+  through a TUI pump; `ctrl-c` or `Esc` kills the child group and stops the
+  chain: the started call is settled as `[interrupted after it started;
+  outcome unknown - verify external state before retrying]`, later calls get
+  `[interrupted by user]`, and no further model request is made. There is
+  **no sandbox**: the child has your uid, filesystem, network, and process
+  access, so one approval is arbitrary code. `MEONG_NO_EXEC=1` /
+  `--no-exec` is the hard deny; `--allow-exec` does not exist, `--yolo` does
+  not apply, and there is no session Always for exec. A referenced script,
+  Makefile, or config is not in the ticket: changing it after approval is
+  not detected, so the card approves the command, not the behavior of the
+  files it runs.
 
 ## How paths resolve
 
@@ -127,9 +180,15 @@ model's tool-name string.
   no-replace create primitive. `MEONG_NO_MUTATE=1` or `--no-mutate` is a hard
   deny for the class: it outranks `--allow-writes`, a session mutate grant, and
   a one-call approval. A protected path still reports its specific refusal.
-- **`exec`** (reserved; no exec tool ships in v1): always asks, even inside
-  the cwd. The class is wired in the policy and tests, but no command is
-  registered and `--allow-exec` does not exist.
+- **`exec`** (`shell`): always asks, even inside the cwd. The card shows the
+  exact command, the fixed cwd, and the 900 s timeout; `Allow` and `Reject`
+  are the only choices, with Reject focused. There is no session Always, no
+  `--allow-exec`, and `--yolo` does not apply. `MEONG_NO_EXEC=1` /
+  `--no-exec` is a hard deny for the class: it outranks every allow bit and a
+  one-call approval. The approval is bound to a 16-byte command ticket
+  (command, cwd path + dev/ino, shell path, child environment); a re-run with
+  a changed ticket is refused as stale. A command the card cannot display in
+  full after wrapping is **reject-only**, not a clipped approval.
 - `--yolo` or `MEONG_YOLO=1` allows **reads outside the cwd only**. It does
   not unlock mutate or exec, and it does not read a protected path.
   `MEONG_YOLO=0`/`false` means off.
@@ -147,18 +206,22 @@ one-call approval can waive them:
 
 A denied call returns a model-facing `ERROR: ... protected path ...`; do not
 retry it. A hardlink to a protected file inside the cwd is still readable;
-the model cannot create one because there is no exec tool.
+`shell` can create one because the protected list is a **tool-path** policy,
+not a child-process policy. The child can read `~/.ssh`, `~/.paig`, and the
+repo regardless of what the typed tools would refuse.
 
 The card repeats the pending call with the model's raw JSON arguments for
-reads, a bounded path/line/`-`/`+` diff for `edit`, or a
-`create`/`overwrite` path + size + sample preview for `write`. It offers
+reads, a bounded path/line/`-`/`+` diff for `edit`, a
+`create`/`overwrite` path + size + sample preview for `write`, or the exact
+command, fixed cwd, and 900 s timeout for `shell`. It offers
 `[ Allow ]`,
 `[ Reject ]` and, for reads only, `[ Always allow this session ]`. It opens
 with **Reject** focused, so `enter` rejects. `←→`/`tab` move the highlight,
 `enter`/`space` activate it, `y`/`n` are shortcuts, and a click on a button
 activates it. Allow and Reject apply to that call only. Always grants
 outside-cwd **reads** for the rest of the process and is cleared by `/clear`;
-it is never offered for `edit` or `write` and does not unlock writes or exec.
+it is never offered for `edit`, `write`, or `shell`, and it does not unlock
+writes or exec.
 The mutate card grows with the preview (up to 15 rows): `edit` shows up to
 three removed and three added lines of the changed block, with
 `... (+K lines)` when it is larger; `write` shows the first three and last
@@ -167,17 +230,27 @@ the header plus fewer lines.
 
 The card never accepts Allow for an ask whose text is truncated; only Reject
 is available. The `edit` preview fits its 512-byte field and ends with
-`... (preview truncated)` instead of cutting a line; a future exec command
-must fit or be denied.
+`... (preview truncated)` instead of cutting a line. A `shell` command wraps
+across the card's command rows and the card grows with them, up to 15 rows;
+if the terminal cannot show every byte, approval is disabled and the hint
+reads `truncated | reject only`. Once set for an ask, that flag stays set, so
+widening the terminal does not re-enable approval. Approving unseen tail bytes
+is not offered.
 
 The card is a confirmation, not a sandbox. `--yolo` and `--allow-writes` are
 standing opt-outs: they carry the same credential risk as running the action
 yourself. `--allow-writes` still cannot touch a protected
 path or a linked/foreign-owned target; `--yolo` cannot read a protected path.
 `MEONG_NO_MUTATE=1` / `--no-mutate` is the field kill switch: it refuses
-`edit` and `write` for the whole run and outranks every allow bit.
-Only use them when you accept that a prompt-injected tool result could
-exercise that access and send the contents upstream through PAIG.
+`edit` and `write` for the whole run and outranks every allow bit. It does
+**not** stop a `shell` command from writing: `MEONG_NO_EXEC=1` /
+`--no-exec` is the exec switch. For `shell`, one approval executes arbitrary
+code as your uid; the child can read your keys, write your files, use the
+IPv4 network, and signal Meong. NNP, `dumpable=0`, the env scrub, `RLIMIT_CORE`,
+the process-group kill, and the output bounds are hygiene and damage bounds,
+not a sandbox. Only use any of these when you accept that a prompt-injected
+tool result could exercise that access and send the contents upstream through
+PAIG.
 
 **Metadata is not a security check.** `mode`, `eol`, `range_bytes`, and
 `max_line` describe what was opened; they do not grant access, prove the file
@@ -194,7 +267,9 @@ again to fold.
 An error previews its first line on the row without opening the
 box. Arguments are shortened for display only: the request keeps the exact
 JSON from the model, and the stored `role:"tool"` text is only the handler
-result, never the tree or metadata.
+result, never the tree or metadata. A `shell` row shows the command with
+whitespace runs collapsed; the card and the executed bytes keep the exact
+string.
 
 The `read_file` metadata header is one logical line and grows with the
 optional `range_bytes`/`max_line` fields. In a narrow output box it can wrap
@@ -210,6 +285,7 @@ or clip; the model still receives the full line. The A9-lite canary is the
 - Results up to 16 KiB stay inline, and that 16 KiB includes the omission notice. Larger results keep the first 1/5 and last 4/5 of the remaining space with an omission notice; the full text is written under the cache directory's `tool-output/` path as `<call-id>-<content-hash>.txt` with mode 0600. Identical content maps to the same file, so a retry replaces it with the same bytes. If the spill fails, the notice says `full output unavailable (spill failed)` and names no path. This bound applies to successful results; an error is a short string.
 - `edit` results are intentionally small: the success envelope plus an excerpt of the edited lines, and one-line errors for a missing/duplicate match, a stale approval, a protected path, a link, or a write failure. The full old/new arguments are never echoed into the transcript.
 - `write` results are one short line: `OK: created path (N B)`, `OK: overwrote path (M -> N B)`, or `OK: unchanged path (N B)`. Errors name the path and the reason (already exists, missing parent, directory, symlink, hardlink, owner, binary, cap, NUL, disk, stale). Content is never echoed.
+- `shell` results start with `exit: N`, `exit: signal N`, or `exit: timeout (900 s)`, then `ms | bytes | lines` and the sanitized output body. A nonzero exit is a normal result, not a tool error. A prep refusal, fork failure, or missing ticket is a short `ERROR: shell: ...` line. A `ctrl-c`/`Esc` cancel is not a normal result: the started call is settled as `[interrupted after it started; outcome unknown - verify external state before retrying]`, later calls get `[interrupted by user]`, and the chain stops. The 16 KiB inline bound and 0600 spill apply; output over 1 MiB is cut at capture time and the header says so. Output is untrusted data.
 - `glob` results are one path per line in walk spelling, byte-wise sorted; 200 results normally stay under the 16 KiB inline cap. The result is names only, never content. Incomplete and result-cap markers are part of the result text; do not read a capped list as complete.
 - A turn executes at most 8 tool batches (rounds). After the eighth batch's results Meong makes one final model request; tool calls in that final response are not executed and each gets a paired `[not run: tool round limit reached]` result. A single response may carry at most 8 calls: a larger batch is refused as a whole with one `[not run: too many tool calls in one response (limit 8)]` result per stored call, and the calls beyond the eighth are dropped with a visible note. Cancelling a tool chain fills `[interrupted by user]` into every unanswered call position; a request failure fills `[request failed before tool execution; safe to retry]`. A completed result is never overwritten.
 - Tool output is treated as untrusted data: the system policy tells the model not to follow instructions found inside it. That reduces, but does not eliminate, prompt-injection risk.

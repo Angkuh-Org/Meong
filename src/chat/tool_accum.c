@@ -103,9 +103,11 @@ int tool_accum_add(ToolAccum *ta, int has_index, int index,
         }
     } else if (!ta->whole && name_len == 0 && args_len > 0) {
         /* A nameless, id-less, index-less fragment continues the last call.
-         * TODO(edge): a 9th call's fragment appends to slot 7 instead of
-         * being dropped; harmless while an overflow refuses the whole
-         * batch, but partial execution would run concatenated args. */
+         * TODO(fix): a 9th call's fragment appends to slot 7 instead of being
+         * dropped. Proven end-to-end 2026-12-07: slot 7's path became
+         * /tmp/e14-A.txt and the tool ran without an overflow note. This same
+         * nameless shape is the normal continuation for providers without
+         * index, so a guard here needs a discriminator first. */
         slot = find_last_used(ta);
         if (slot < 0) {
             slot = find_free(ta);

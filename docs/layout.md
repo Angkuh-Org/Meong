@@ -101,14 +101,19 @@ matcher; `edit.c` implements exact-unique replace with a bounded preview,
 full-file identity, then atomic temp+fsync+rename; `write.c` implements
 create-only and explicit overwrite, with a `create`/`overwrite` preview, a
 parent-anchored create identity, and a temp+fsync+`RENAME_NOREPLACE` publish
-(the keyed overwrite path is temp+fsync+rename). Every tool is
+(the keyed overwrite path is temp+fsync+rename); `shell.c` is the exec handler:
+one exact bash command, a command ticket, a scrubbed environment, a fixed
+900 s deadline, and a process-group kill. Every tool is
 registered with an action class in `tools.c`; `tool_execute()` resolves the
-top-level path, denies a protected path, runs the prepare hook, then calls the
-gate before the handler. `perm.c` holds the pure policy, the protected list,
-the dirfd mutation resolver, and the identity comparison. A read path inside
-the cwd runs, an outside path asks the TUI; `mutate`/`exec` always ask unless
-the matching `--allow-writes` is set; `exec` is reserved and has no opt-out.
-`--yolo` covers outside-cwd reads only and never a protected path. `search` keeps a per-file
+top-level path for read/mutate, never for exec, denies a protected path, runs
+the prepare hook, then calls the gate before the handler. `perm.c` holds the
+pure policy, the protected list, the dirfd mutation resolver, and the
+file/command identity comparison. A read path inside the cwd runs, an outside
+path asks the TUI; `mutate` always asks unless `--allow-writes` is set; `exec`
+always asks and has no standing opt-out. `MEONG_NO_MUTATE` / `--no-mutate`
+and `MEONG_NO_EXEC` / `--no-exec` are hard class denies checked before every
+allow bit and a one-call approval. `--yolo` covers outside-cwd reads only and
+never a protected path. `search` keeps a per-file
 check so a multi-path call cannot bypass the class gate. Results larger than
 16 KiB including the omission notice keep a head/tail inline and spill the full
 text under the cache directory as a hash-named 0600 file
@@ -128,7 +133,10 @@ rows at 11–13 (a read stays at 8). A mutate card grows with its preview lines
 old/new `old_string`/`new_string` byte counts, a line that fills the 191-byte
 preview buffer adds one `... (line truncated)` row, and tabs render as four
 spaces; `write` shows the first three and last content line with a
-`... K lines not shown` marker. Short terminals show the header plus fewer
+`... K lines not shown` marker; `shell` wraps the exact command across the
+card's command rows and grows the card with the wrapped lines, up to 15 rows.
+It sets `text_truncated` when the screen cannot show every byte, which makes
+the ask reject-only. Short terminals show the header plus fewer
 lines. `chat_height()` and `perm_draw()`
 share `perm_card_h()`, so the reserved rows and the drawn card cannot disagree.
 The card keys the write preview off the registered `ask.tool` and the preview's

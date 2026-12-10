@@ -135,8 +135,8 @@ static void test_tools_json(void) {
         return;
     }
     int root = jdoc_root(&d);
-    ok(jtype(&d, root) == J_ARRAY && jlen(&d, root) == 6,
-       "tools_json is an array of six tools");
+    ok(jtype(&d, root) == J_ARRAY && jlen(&d, root) == 7,
+       "tools_json is an array of seven tools");
 
     static const char *want[] = {"read_file", "search", "list_dir"};
     for (int i = 0; i < 3; i++) {

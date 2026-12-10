@@ -160,8 +160,7 @@ void input_reset(App *a) {
 void chat_scroll(App *a, int lines) {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
-    (void)cols;
-    int view_h = chat_height(a, rows);
+    int view_h = chat_height(a, rows, cols);
     if (view_h < 1) {
         return;
     }

@@ -361,16 +361,14 @@ static void handle_key(App *a, wint_t wch, int special) {
         if (wch == KEY_PPAGE) {
             int rows, cols;
             getmaxyx(stdscr, rows, cols);
-            (void)cols;
-            int page = chat_height(a, rows) - 2;
+            int page = chat_height(a, rows, cols) - 2;
             chat_scroll(a, page > 0 ? page : 1);
             return;
         }
         if (wch == KEY_NPAGE) {
             int rows, cols;
             getmaxyx(stdscr, rows, cols);
-            (void)cols;
-            int page = chat_height(a, rows) - 2;
+            int page = chat_height(a, rows, cols) - 2;
             chat_scroll(a, page > 0 ? -(page) : -1);
             return;
         }
@@ -667,6 +665,9 @@ static int tui_main(const Options *o) {
     }
     if (o->allow_writes || env_true("MEONG_ALLOW_WRITES")) {
         a.base_perms |= PERM_ALLOW_WRITES;
+    }
+    if (o->no_exec || env_true("MEONG_NO_EXEC")) {
+        a.base_perms |= PERM_NO_EXEC;
     }
     if (o->no_mutate || env_true("MEONG_NO_MUTATE")) {
         a.base_perms |= PERM_NO_MUTATE;

@@ -17,7 +17,7 @@ jobs:
   build:
     name: build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -35,8 +35,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libncurses-dev pkg-config tmux lld
-      - name: Build and test
-        run: ./tests/test.sh
+      - name: Train PGO profile
+        run: ./tools/pgo-train.sh
+      - name: Build and test with PGO profile
+        run: MEONG_PGO=use ./tests/test.sh
+      - name: Refuse instrumented binary
+        run: '! grep -aq "libgcov profiling error" build/meong'
       - name: Verify the binary carries the tag
         run: test "$(./build/meong --version)" = "Meong $MEONG_VERSION"
       - name: Check the glibc baseline

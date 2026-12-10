@@ -38,6 +38,9 @@ MODELS = [
     "mock/write-overwrite",
     "mock/write-existing",
     "mock/write-long",
+    "mock/shell",
+    "mock/shell-long",
+    "mock/shell-slow",
     "mock/failcall",
     "mock/ninecalls",
     "mock/ninecallsfrag",
@@ -140,6 +143,9 @@ CAPABILITIES["mock/write-create"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-overwrite"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-existing"] = dict(CAPABILITIES["mock/tools-multi"])
 CAPABILITIES["mock/write-long"] = dict(CAPABILITIES["mock/tools-multi"])
+CAPABILITIES["mock/shell"] = dict(CAPABILITIES["mock/tools-multi"])
+CAPABILITIES["mock/shell-long"] = dict(CAPABILITIES["mock/tools-multi"])
+CAPABILITIES["mock/shell-slow"] = dict(CAPABILITIES["mock/tools-multi"])
 for _m in (
     "mock/failcall",
     "mock/ninecalls",
@@ -190,6 +196,19 @@ WRITE_LONG_ARGS = os.environ.get(
     '{"path":"/tmp/meong-write-long.txt","content":'
     '"one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\n"}',
 )
+SHELL_ARGS = os.environ.get(
+    "MOCK_SHELL_ARGS", '{"command":"printf shell-ok"}'
+)
+SHELL_LONG_ARGS = os.environ.get(
+    "MOCK_SHELL_LONG_ARGS",
+    json.dumps({
+        "command": "printf '%s' \"$((7*191))\" # " + "a" * 230 + "TAILMARK"
+    }),
+)
+SHELL_SLOW_ARGS = os.environ.get(
+    "MOCK_SHELL_SLOW_ARGS",
+    json.dumps({"command": "echo $$ > /tmp/meong-gate7c-sig.pid; sleep 5"}),
+)
 TOOL_CONTRACT = {
     "mock/tools": [(TOOL_CALL_ID, TOOL_NAME)],
     "mock/edge": [(TOOL_CALL_ID, TOOL_NAME)],
@@ -200,6 +219,9 @@ TOOL_CONTRACT = {
     "mock/write-overwrite": [(TOOL_CALL_ID, "write")],
     "mock/write-existing": [(TOOL_CALL_ID, "write")],
     "mock/write-long": [(TOOL_CALL_ID, "write")],
+    "mock/shell": [(TOOL_CALL_ID, "shell")],
+    "mock/shell-long": [(TOOL_CALL_ID, "shell")],
+    "mock/shell-slow": [(TOOL_CALL_ID, "shell")],
     "mock/tools-multi": [
         (TOOL_CALL_ID, TOOL_NAME),
         (TOOL_DIR_ID, TOOL_DIR_NAME),
@@ -1184,6 +1206,35 @@ class Handler(BaseHTTPRequestHandler):
                                         "function": {
                                             "name": "write",
                                             "arguments": write_args,
+                                        },
+                                    }
+                                ]
+                            },
+                        )
+                    ),
+                    sse_frame(chunk_obj(model, {}, "tool_calls")),
+                    sse_frame(usage_obj(model)),
+                    b"data: [DONE]\n\n",
+                ]
+            elif model in ("mock/shell", "mock/shell-long", "mock/shell-slow"):
+                shell_args = {
+                    "mock/shell": SHELL_ARGS,
+                    "mock/shell-long": SHELL_LONG_ARGS,
+                    "mock/shell-slow": SHELL_SLOW_ARGS,
+                }[model]
+                frames = [
+                    sse_frame(
+                        chunk_obj(
+                            model,
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": TOOL_CALL_ID,
+                                        "type": "function",
+                                        "function": {
+                                            "name": "shell",
+                                            "arguments": shell_args,
                                         },
                                     }
                                 ]

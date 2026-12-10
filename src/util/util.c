@@ -290,6 +290,31 @@ int utf8_next(const char *s, size_t n, wchar_t *out) {
     return 1;
 }
 
+size_t utf8_count_chars(const char *s, size_t n) {
+    size_t count = 0;
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            if (c != '\n' && c != '\r') {
+                count++;
+            }
+            i++;
+            continue;
+        }
+        wchar_t wc;
+        int k = utf8_next(s + i, n - i, &wc);
+        if (k <= 0) {
+            break;
+        }
+        if (wc != '\n' && wc != '\r') {
+            count++;
+        }
+        i += (size_t)k;
+    }
+    return count;
+}
+
 int utf8_encode(wchar_t wc, char out[4]) {
     unsigned int c = (unsigned int)wc;
     if (c < 0x80) {

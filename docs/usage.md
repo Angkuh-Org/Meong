@@ -92,8 +92,21 @@ changed after the ask, and a create that would replace an existing file.
 `MEONG_NO_MUTATE=1` or `--no-mutate` refuses `edit` and `write` for the whole
 run; it outranks `--allow-writes`, a session grant, and a one-call approval.
 `--yolo` covers outside-cwd reads only and no longer reads a protected path
-(`.ssh`, `.git`, `.env`, `.paig`, …). No exec tool ships in v1, so there is no
-exec opt-out. Permission, protected paths, display details, and output bounds:
+(`.ssh`, `.git`, `.env`, `.paig`, …).
+
+`shell` runs one exact command with `/bin/bash --noprofile --norc -c` after
+the card is approved. The card shows the command, the fixed working
+directory, and the 900 s timeout; it opens on Reject and has no Always. The
+command is capped at 511 bytes and must be one printable line (no newline,
+tab, ESC, or other C0/DEL byte); a command the card cannot show in full is
+reject-only. There is no sandbox: one approval executes arbitrary code as
+your uid, with your filesystem, network, and process access. `ctrl-c` or
+`Esc` during a live command kills its process group, settles the started
+call as `[interrupted after it started; outcome unknown - verify external
+state before retrying]`, settles later calls as `[interrupted by user]`, and
+stops the chain. `MEONG_NO_EXEC=1` or `--no-exec` refuses the
+tool for the whole run; `--no-mutate` does **not** stop a shell command from
+writing. Permission, protected paths, display details, and output bounds:
 [`tools.md`](tools.md).
 
 ## Configuration
@@ -111,6 +124,7 @@ exec opt-out. Permission, protected paths, display details, and output bounds:
 | `MEONG_NO_MOUSE` | disable mouse and touch input |
 | `MEONG_YOLO` | allow reads outside the working directory (not writes/exec) |
 | `MEONG_ALLOW_WRITES` | allow mutating tools without a prompt |
+| `MEONG_NO_EXEC` | refuse the `shell` tool for the run; outranks every exec allow bit |
 | `MEONG_NO_MUTATE` | refuse `edit` and `write` for the run; outranks `--allow-writes` |
 | `NO_COLOR` | disable color |
 | `MEONG_WIRE_DEBUG` | dump parsed HTTP/SSE lines to stderr |

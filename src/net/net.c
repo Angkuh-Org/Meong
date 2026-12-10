@@ -437,7 +437,7 @@ int stream_start_async(Stream **out, const Endpoint *ep, const char *method,
     return 0;
 }
 
-static void process_sse_line(Stream *s);
+static void process_sse_line(Stream *s, const char *p, size_t n);
 
 static void body_complete(Stream *s) {
     if (s->state == ST_DONE || s->state == ST_ERROR) {
@@ -445,7 +445,7 @@ static void body_complete(Stream *s) {
     }
     if (s->is_sse) {
         if (s->line.len > 0) {
-            process_sse_line(s);
+            process_sse_line(s, s->line.p, s->line.len);
         }
         if (s->state == ST_DONE || s->state == ST_ERROR) {
             return;
@@ -483,9 +483,10 @@ static void add_fallback(Stream *s, const char *p, size_t n) {
     buf_addc(&s->fallback, '\n');
 }
 
-static void process_sse_line(Stream *s) {
-    char *p = s->line.p;
-    size_t n = s->line.len;
+/* p is a borrowed span: a whole line from the recv buffer, or the owned
+ * s->line buffer for a line stitched across chunks.  Only the owned buffer
+ * gets its terminating NUL; a borrowed span is never written through. */
+static void process_sse_line(Stream *s, const char *p, size_t n) {
     if (!p) {
         return;
     }
@@ -498,12 +499,14 @@ static void process_sse_line(Stream *s) {
     }
     if (n == 0) {
         s->line.len = 0;
-        p[0] = '\0';
+        if (p == s->line.p) {
+            ((char *)p)[0] = '\0';
+        }
         return;
     }
     if (n >= 5 && memcmp(p, "data:", 5) == 0) {
         s->saw_data_field = 1;
-        char *d = p + 5;
+        const char *d = p + 5;
         size_t dn = n - 5;
         if (dn > 0 && *d == ' ') {
             d++;
@@ -535,7 +538,9 @@ static void process_sse_line(Stream *s) {
         add_fallback(s, p, n);
     }
     s->line.len = 0;
-    p[0] = '\0';
+    if (p == s->line.p) {
+        ((char *)p)[0] = '\0';
+    }
 }
 
 static void sse_bytes(Stream *s, const char *p, size_t n) {
@@ -543,18 +548,31 @@ static void sse_bytes(Stream *s, const char *p, size_t n) {
     while (off < n && s->state != ST_DONE && s->state != ST_ERROR) {
         const char *nl = memchr(p + off, '\n', n - off);
         size_t run = nl ? (size_t)(nl - (p + off)) : n - off;
-        if (run > 0) {
+        if (nl && s->line.len == 0) {
+            /* A whole line in this read: no copy, no NUL write into the
+             * caller's buffer.  Only chunk-split lines use s->line. */
+            if (run > LINE_MAX) {
+                set_error(s, "response line is too large");
+                return;
+            }
+            process_sse_line(s, p + off, run);
+            off += run;
+        } else {
             if (s->line.len + run > LINE_MAX) {
                 set_error(s, "response line is too large");
                 return;
             }
-            buf_add(&s->line, p + off, run);
-            off += run;
+            if (run > 0) {
+                buf_add(&s->line, p + off, run);
+                off += run;
+            }
         }
         if (!nl) {
             return;
         }
-        process_sse_line(s);
+        if (s->line.len > 0) {
+            process_sse_line(s, s->line.p, s->line.len);
+        }
         off++;
     }
 }
@@ -774,7 +792,7 @@ static void finish_eof(Stream *s) {
     }
     if (s->is_sse) {
         if (s->line.len > 0) {
-            process_sse_line(s);
+            process_sse_line(s, s->line.p, s->line.len);
         }
         if (!s->saw_data_field && s->fallback.len > 0) {
             size_t n = s->fallback.len;

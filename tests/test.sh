@@ -60,6 +60,7 @@ ok "rulebook: loc-per-file law bites"
 "$BIN" --help >"$TMP/help" 2>&1 || fail "meong --help failed"
 grep -q -- '--yolo' "$TMP/help" \
     && grep -q -- '--allow-writes' "$TMP/help" \
+    && grep -q -- '--no-exec' "$TMP/help" \
     && grep -q -- '--no-mutate' "$TMP/help" \
     || fail "permission flags missing from --help"
 if grep -q -- '--allow-exec' "$TMP/help"; then
@@ -70,6 +71,9 @@ if timeout 5 "$BIN" --allow-exec >"$TMP/noexec" 2>&1; then
 fi
 grep -q -- 'unknown option --allow-exec' "$TMP/noexec" \
     || fail "--allow-exec rejection did not name the option"
+if ! "$BIN" --no-exec --help >/dev/null 2>&1; then
+    fail "--no-exec was not accepted"
+fi
 ok "cli: permission flags are documented, no --allow-exec"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
@@ -139,7 +143,7 @@ ok "tools: accumulator handles whole and fragmented calls"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/tools_test" \
-    tests/c/tools_test.c src/tools/tools.c src/tools/exec.c src/tools/glob.c \
+    tests/c/tools_test.c src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c \
     src/tools/edit.c src/tools/write.c src/tools/perm.c src/json/json.c \
     src/util/util.c src/util/renameat2.c \
     || fail "tools test did not compile"
@@ -164,7 +168,7 @@ ok "tools: glob matcher handles **, segments and limits"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -DGLOB_VISIT_MAX=4 -Isrc \
     -o "$TMP/glob_visit_test" tests/c/glob_visit_test.c \
-    src/tools/tools.c src/tools/exec.c src/tools/glob.c src/tools/edit.c \
+    src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c src/tools/edit.c \
     src/tools/write.c src/tools/perm.c src/json/json.c src/util/util.c \
     src/util/renameat2.c \
     || fail "glob visit test did not compile"
@@ -182,7 +186,7 @@ ok "tools: atomic replace preserves mode and refuses links"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/edit_test" \
-    tests/c/edit_test.c src/tools/tools.c src/tools/exec.c src/tools/glob.c \
+    tests/c/edit_test.c src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c \
     src/tools/edit.c src/tools/write.c src/tools/perm.c src/json/json.c \
     src/util/util.c src/util/renameat2.c \
     || fail "edit test did not compile"
@@ -192,7 +196,7 @@ ok "tools: edit exact-unique, CRLF, stale and protected"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/ticket_test" \
-    tests/c/ticket_test.c src/tools/tools.c src/tools/exec.c src/tools/glob.c \
+    tests/c/ticket_test.c src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c \
     src/tools/edit.c src/tools/write.c src/tools/perm.c src/json/json.c \
     src/util/util.c src/util/renameat2.c \
     || fail "ticket test did not compile"
@@ -202,7 +206,7 @@ ok "tools: ASK->y ticket rejects stale content"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/edit_fault_test" \
-    tests/c/edit_fault_test.c src/tools/tools.c src/tools/exec.c src/tools/glob.c \
+    tests/c/edit_fault_test.c src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c \
     src/tools/edit.c src/tools/write.c src/tools/perm.c src/json/json.c \
     src/util/util.c src/util/renameat2.c \
     -Wl,--wrap=openat,--wrap=close,--wrap=write,--wrap=fsync,--wrap=fchmod \
@@ -214,7 +218,7 @@ ok "tools: edit publish-path fault injection"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/write_test" \
-    tests/c/write_test.c src/tools/tools.c src/tools/exec.c src/tools/glob.c \
+    tests/c/write_test.c src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c \
     src/tools/edit.c src/tools/write.c src/tools/perm.c src/json/json.c \
     src/util/util.c src/util/renameat2.c \
     || fail "write test did not compile"
@@ -251,8 +255,18 @@ $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
 ok "tools: action-class policy and ask record"
 
 $HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
+    -o "$TMP/shell_test" \
+    tests/c/shell_test.c src/tools/tools.c src/tools/exec.c src/tools/shell.c \
+    src/tools/glob.c src/tools/edit.c src/tools/write.c src/tools/perm.c \
+    src/json/json.c src/util/util.c src/util/renameat2.c \
+    || fail "shell test did not compile"
+"$TMP/shell_test" >"$TMP/shell.log" \
+    || { cat "$TMP/shell.log"; fail "shell handler failed"; }
+ok "tools: shell ticket, env scrub, group kill and cancel"
+
+$HOSTCC -std=c11 -O2 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Isrc \
     -o "$TMP/prop_harness" \
-    tests/c/prop_harness.c src/tools/tools.c src/tools/exec.c src/tools/glob.c \
+    tests/c/prop_harness.c src/tools/tools.c src/tools/exec.c src/tools/shell.c src/tools/glob.c \
     src/tools/edit.c src/tools/write.c src/tools/perm.c src/json/json.c \
     src/util/util.c src/util/renameat2.c \
     || fail "property harness did not compile"
@@ -2494,6 +2508,382 @@ PY
     ok "write create card allows and writes the expected bytes"
     tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
     TMUX_SESS=""
+
+    shell_card_session() {
+        model=$1
+        mouse_flag=--no-mouse
+        [ "${2:-}" = "mouse" ] && mouse_flag=
+        name=$(printf '%s' "$model" | tr '/' '-')
+        TMUX_SESS="Meong-$name-$$"
+        tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+        tmux new-session -d -s "$TMUX_SESS" -x 90 -y 26 -c "$PWD" \
+            "env TERM=xterm-256color LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+             MEONG_CONFIG_DIR='$TMP/config' XDG_CACHE_HOME='$TMP/cache' \
+             '$BIN_ABS' --url '$URL' --model '$model' $mouse_flag"
+        i=0
+        while [ "$i" -lt 100 ]; do
+            if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+                grep -Fq 'ask anything'; then
+                break
+            fi
+            i=$((i + 1))
+            sleep 0.05
+        done
+        tmux send-keys -l -t "$TMUX_SESS" 'go'
+        tmux send-keys -t "$TMUX_SESS" Enter
+        i=0
+        while [ "$i" -lt 100 ]; do
+            if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+                grep -Fq '[ Reject ]'; then
+                break
+            fi
+            i=$((i + 1))
+            sleep 0.05
+        done
+    }
+
+    rm -f shell_should_not_exist
+    TMUX_SESS="Meong-shell-card-$$"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    tmux new-session -d -s "$TMUX_SESS" -x 90 -y 26 -c "$PWD" \
+        "env TERM=xterm-256color LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+         MEONG_CONFIG_DIR='$TMP/config' XDG_CACHE_HOME='$TMP/cache' \
+         '$BIN_ABS' --url '$URL' --model mock/shell --no-mouse"
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'ask anything'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    tmux send-keys -l -t "$TMUX_SESS" 'go'
+    tmux send-keys -t "$TMUX_SESS" Enter
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq '[ Reject ]'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq '? shell' \
+        || fail "shell card lost its tool row"
+    printf '%s\n' "$pane" | grep -Fq 'printf shell-ok' \
+        || fail "shell card lost the exact command"
+    if printf '%s\n' "$pane" | grep -Fq '[ Always'; then
+        fail "shell card offered a session exec grant"
+    fi
+    tmux send-keys -t "$TMUX_SESS" y
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'tool said:'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'tool said:' \
+        || fail "shell y did not finish the tool round"
+    printf '%s\n' "$pane" | grep -Fq 'shell-ok' \
+        || fail "shell y did not run the command"
+    ok "shell card allows and runs the exact command"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    TMUX_SESS="Meong-shell-long-$$"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    tmux new-session -d -s "$TMUX_SESS" -x 90 -y 26 -c "$PWD" \
+        "env TERM=xterm-256color LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+         MEONG_CONFIG_DIR='$TMP/config' XDG_CACHE_HOME='$TMP/cache' \
+         '$BIN_ABS' --url '$URL' --model mock/shell-long --no-mouse"
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'ask anything'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    tmux send-keys -l -t "$TMUX_SESS" 'go'
+    tmux send-keys -t "$TMUX_SESS" Enter
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq '? shell'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq '? shell' \
+        || fail "long shell card lost its tool row"
+    printf '%s\n' "$pane" | grep -Fq 'TAILMARK' \
+        || fail "long shell card hid the command tail"
+    if printf '%s\n' "$pane" | grep -Fq 'reject only'; then
+        fail "long shell card is reject-only"
+    fi
+    printf '%s\n' "$pane" | grep -Fq '[ Reject ]' \
+        || fail "long shell card lost the reject button"
+    if printf '%s\n' "$pane" | grep -Fq '[ Always'; then
+        fail "long shell card offered a session exec grant"
+    fi
+    tmux send-keys -t "$TMUX_SESS" y
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'tool said:'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq '1337' \
+        || fail "long shell y did not run the full command"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    TMUX_SESS="Meong-shell-narrow-$$"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    tmux new-session -d -s "$TMUX_SESS" -x 40 -y 12 -c "$PWD" \
+        "env TERM=xterm-256color LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+         MEONG_CONFIG_DIR='$TMP/config' XDG_CACHE_HOME='$TMP/cache' \
+         '$BIN_ABS' --url '$URL' --model mock/shell-long --no-mouse"
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'ask anything'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    tmux send-keys -l -t "$TMUX_SESS" 'go'
+    tmux send-keys -t "$TMUX_SESS" Enter
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'reject only'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq '? shell' \
+        || fail "narrow shell card lost its tool row"
+    printf '%s\n' "$pane" | grep -Fq 'reject only' \
+        || fail "narrow shell card did not refuse approval"
+    printf '%s\n' "$pane" | grep -Fq '[ Reject ]' \
+        || fail "narrow shell card lost the reject button"
+    if printf '%s\n' "$pane" | grep -Fq 'TAILMARK'; then
+        fail "narrow shell card showed bytes it cannot approve"
+    fi
+    tmux send-keys -t "$TMUX_SESS" y
+    sleep 0.3
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    if printf '%s\n' "$pane" | grep -Fq 'tool said:'; then
+        fail "a truncated shell card accepted y"
+    fi
+    tmux send-keys -t "$TMUX_SESS" n
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'tool said:'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'permission' \
+        || fail "narrow shell card n did not deny"
+    printf '%s\n' "$pane" | grep -Fq 'denied' \
+        || fail "narrow shell card n did not deny"
+    ok "truncated shell card wraps in full and stays reject-only when narrow"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    TMUX_SESS="Meong-shell-cancel-$$"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    tmux new-session -d -s "$TMUX_SESS" -x 90 -y 26 -c "$PWD" \
+        "env TERM=xterm-256color LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+         MEONG_CONFIG_DIR='$TMP/config' XDG_CACHE_HOME='$TMP/cache' \
+         '$BIN_ABS' --url '$URL' --model mock/shell-slow --no-mouse"
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'ask anything'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    tmux send-keys -l -t "$TMUX_SESS" 'go'
+    tmux send-keys -t "$TMUX_SESS" Enter
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq '[ Reject ]'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    tmux send-keys -t "$TMUX_SESS" y
+    sleep 0.5
+    tmux send-keys -t "$TMUX_SESS" C-c
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'tool chain cancelled'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'tool chain cancelled' \
+        || fail "shell ctrl-c did not stop the chain"
+    tmux send-keys -t "$TMUX_SESS" C-o
+    sleep 0.2
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'interrupted after it started' \
+        || fail "cancelled result did not settle as started"
+    if printf '%s\n' "$pane" | grep -Fq 'tool said:'; then
+        fail "a cancelled shell chain still asked the model"
+    fi
+    ok "shell ctrl-c cancels the live command and stops the chain"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    shell_card_session mock/shell
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq '? shell' \
+        || fail "enter card lost the shell row"
+    if printf '%s\n' "$pane" | grep -Fq '[ Always'; then
+        fail "shell card offered Always"
+    fi
+    tmux send-keys -t "$TMUX_SESS" Enter
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'permission denied'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'permission denied' \
+        || fail "shell card enter did not reject"
+    ok "shell card enter rejects (Reject focused)"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    shell_card_session mock/shell
+    tmux send-keys -t "$TMUX_SESS" Escape
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'permission denied'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'permission denied' \
+        || fail "shell card escape did not reject"
+    ok "shell card escape rejects"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    shell_card_session mock/shell
+    tmux send-keys -t "$TMUX_SESS" a
+    sleep 0.3
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    if printf '%s\n' "$pane" | grep -Fq 'tool said:'; then
+        fail "shell card a accepted the call"
+    fi
+    tmux send-keys -t "$TMUX_SESS" n
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'permission denied'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'permission denied' \
+        || fail "shell card a was not inert"
+    ok "shell card a is inert"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    shell_card_session mock/shell mouse
+    # 90x26 shell card: Allow spans columns 4-12, row 22 (1-based).
+    tmux send-keys -l -t "$TMUX_SESS" "$(printf '\033[<0;8;22M')"
+    tmux send-keys -l -t "$TMUX_SESS" "$(printf '\033[<0;8;22m')"
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if tmux capture-pane -p -t "$TMUX_SESS" 2>/dev/null |
+            grep -Fq 'shell-ok'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    pane=$(tmux capture-pane -p -t "$TMUX_SESS")
+    printf '%s\n' "$pane" | grep -Fq 'shell-ok' \
+        || fail "shell card click Allow did not run"
+    ok "shell card click Allow runs"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+
+    rm -f /tmp/meong-gate7c-sig.pid
+    shell_card_session mock/shell-slow
+    tmux send-keys -t "$TMUX_SESS" y
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if [ -s /tmp/meong-gate7c-sig.pid ]; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    child=$(cat /tmp/meong-gate7c-sig.pid 2>/dev/null || true)
+    pane_pid=$(tmux list-panes -t "$TMUX_SESS" -F '#{pane_pid}' | head -1)
+    meong_pid=$(pgrep -P "$pane_pid" 2>/dev/null | head -1 || true)
+    [ -n "$meong_pid" ] || meong_pid=$pane_pid
+    [ -n "$child" ] || fail "SIGTERM: child pid missing"
+    [ -n "$meong_pid" ] || fail "SIGTERM: Meong pid missing"
+    kill -TERM "$meong_pid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if ! kill -0 "$child" 2>/dev/null; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    if kill -0 "$child" 2>/dev/null; then
+        fail "SIGTERM to Meong left the child group alive"
+    fi
+    ok "SIGTERM to Meong kills the child group"
+    tmux kill-session -t "$TMUX_SESS" 2>/dev/null || true
+    TMUX_SESS=""
+    rm -f /tmp/meong-gate7c-sig.pid
 
     rm -f "$TMP/write/new.txt"
     TMUX_SESS="Meong-no-mutate-$$"

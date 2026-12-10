@@ -33,8 +33,49 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libncurses-dev pkg-config tmux lld
       - name: Check shell entrypoints
-        run: sh -n build.sh tests/test.sh install.sh
+        run: |
+          sh -n build.sh tools/pgo-train.sh tests/test.sh install.sh
+          test -x build.sh
+          test -x tools/pgo-train.sh
+          test -x tests/test.sh
       - name: Build and test
         run: ./tests/test.sh
+      - name: Smoke test
+        run: ./build/meong --version
+
+  pgo:
+    name: pgo (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libncurses-dev pkg-config tmux lld
+      - name: Show compiler
+        run: cc --version | head -n 1
+      # This leg is the GCC-11 verification: ubuntu-22.04 x86_64 ships GCC 11.
+      - name: Verify GCC 11 on x86_64
+        if: matrix.arch == 'x86_64'
+        run: cc --version | head -n 1 | grep -q '11\.'
+      # Train and consume in this job, at the same $GITHUB_WORKSPACE path and
+      # with the same cc. No cross-job profile handoff, no profile cache yet.
+      - name: Train PGO profile
+        run: ./tools/pgo-train.sh
+      - name: Consume profile and run suite
+        run: MEONG_PGO=use ./tests/test.sh
+      - name: Refuse instrumented binary
+        run: '! grep -aq "libgcov profiling error" build/meong'
+      - name: Report profile digest
+        run: find build/pgo -type f | LC_ALL=C sort | xargs sha256sum | sha256sum
       - name: Smoke test
         run: ./build/meong --version
