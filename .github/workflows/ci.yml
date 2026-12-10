@@ -33,7 +33,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libncurses-dev pkg-config tmux lld
       - name: Check shell entrypoints
-        run: sh -n build.sh tools/pgo-train.sh tests/test.sh install.sh
+        run: |
+          sh -n build.sh tools/pgo-train.sh tests/test.sh install.sh
+          test -x build.sh
+          test -x tools/pgo-train.sh
+          test -x tests/test.sh
       - name: Build and test
         run: ./tests/test.sh
       - name: Smoke test
