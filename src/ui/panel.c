@@ -424,7 +424,7 @@ void slash_draw(App *a, int rows, int cols, const int *idx, int n) {
         return;
     }
     int h = n + 2;
-    int py = chat_height(a, rows) - h + 1;
+    int py = chat_height(a, rows, cols) - h + 1;
     if (py < 1) {
         return;
     }

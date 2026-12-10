@@ -28,6 +28,7 @@ enum PermDecision {
     PERM_STALE = -2,
     PERM_DENY_PROTECTED = -3,
     PERM_DENY_MUTATE = -4,
+    PERM_DENY_EXEC = -5,
 };
 
 enum ToolAskKind {
@@ -65,6 +66,20 @@ typedef struct {
 _Static_assert(sizeof(ToolIdentity) == 56, "ToolIdentity must stay 56 bytes");
 
 /*
+ * What the human approved for one command: one keyed hash over the exact
+ * command string, the canonical cwd (path + dev/ino), the fixed shell path
+ * and the child environment. A command is not a file and never enters the
+ * mutation compare.
+ */
+typedef struct {
+    unsigned long long hash;
+    unsigned char valid;
+} CommandIdentity;
+
+_Static_assert(sizeof(CommandIdentity) == 16,
+               "CommandIdentity must stay 16 bytes");
+
+/*
  * One prepared mutation. The layer fills dfd/base from the resolver before
  * calling prep; prep owns priv and frees it in free_priv. preview is the only
  * thing the card shows; ident is what approval binds to.
@@ -73,6 +88,7 @@ typedef struct {
     char preview[TOOL_ASK_TEXT_MAX];
     size_t preview_len;
     ToolIdentity ident;
+    CommandIdentity cmd;
     int dfd;
     const char *base; /* points into the caller's resolved path */
     void *priv;
@@ -93,6 +109,7 @@ typedef struct {
     const char *preview;
     size_t preview_len;
     const ToolIdentity *ident;
+    const CommandIdentity *cmd;
     /*
      * TODO(mem): every caller reserves this 4 KiB (tool_execute 4,480 B,
      * ctx_allow 4,192 B frames) although only an ASK or inside-check fills
@@ -115,6 +132,7 @@ static inline void perm_req_init(PermReq *r, enum ToolAction action,
     r->preview = NULL;
     r->preview_len = 0;
     r->ident = NULL;
+    r->cmd = NULL;
     r->resolved[0] = '\0';
 }
 
@@ -132,6 +150,7 @@ typedef struct {
     size_t text_len;
     int text_truncated;
     ToolIdentity ident;
+    CommandIdentity cmd;
 } ToolAsk;
 
 typedef struct {
@@ -139,6 +158,7 @@ typedef struct {
     unsigned perms;
     int call_approved; /* set only while re-running the approved call */
     const ToolIdentity *approved; /* the identity carried by that approval */
+    const CommandIdentity *approved_cmd; /* same, for the exec class */
 } PermPolicy;
 
 enum {
@@ -151,6 +171,8 @@ enum {
     /* Hard deny for the mutate class; set from MEONG_NO_MUTATE or
      * --no-mutate and outranks every allow bit and a one-call approval. */
     PERM_NO_MUTATE = 1u << 6,
+    /* Hard deny for the exec class; set from MEONG_NO_EXEC or --no-exec. */
+    PERM_NO_EXEC = 1u << 7,
 };
 
 /* 1 when resolved is a real path, 0 when the leaf or a parent does not exist. */

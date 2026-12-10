@@ -37,6 +37,8 @@ jobs:
             libncurses-dev pkg-config tmux lld
       - name: Build and test
         run: ./tests/test.sh
+      - name: Refuse instrumented binary
+        run: '! grep -aq "libgcov profiling error" build/meong'
       - name: Verify the binary carries the tag
         run: test "$(./build/meong --version)" = "Meong $MEONG_VERSION"
       - name: Check the glibc baseline

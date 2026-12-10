@@ -10,6 +10,7 @@
 
 #include "api/api.h"
 #include "chat/chat.h"
+#include "tools/tools.h"
 
 /* acid/cyber industrial: xterm-256 indices nearest to
  * base 101110, surface 222522, text d9ded6, accent b6ff00, muted 747b72;
@@ -38,8 +39,51 @@ static const char *spin_utf8[] = {"▖", "▘", "▝", "▗"};
 static const char *spin_ascii[] = {"|", "/", "-", "\\"};
 
 static void term_signal(int sig) {
+    tool_kill_active();
     endwin();
     _exit(128 + sig);
+}
+
+/* --- live exec pump ------------------------------------------------- */
+static volatile sig_atomic_t g_shell_cancel;
+static int g_run_drew;
+
+static void run_sigint(int sig) {
+    (void)sig;
+    g_shell_cancel = 1;
+}
+
+void ui_run_begin(void) {
+    g_shell_cancel = 0;
+    g_run_drew = 0;
+    cbreak();
+    signal(SIGINT, run_sigint);
+}
+
+void ui_run_end(void) {
+    signal(SIGINT, SIG_DFL);
+    raw();
+}
+
+int ui_run_pump(void *ud) {
+    App *a = ud;
+    int ch;
+    wtimeout(stdscr, 0);
+    while ((ch = getch()) != ERR) {
+        if (ch == 3 || ch == 27) {
+            g_shell_cancel = 1;
+        } else if (ch == KEY_RESIZE) {
+            a->dirty = 1;
+        }
+    }
+    /* One draw removes the card; after that a clean frame is a no-op. The
+     * shell has no spinner, so redrawing 25x/s only burns cells. */
+    if (!g_run_drew || a->dirty) {
+        ui_draw(a);
+        a->dirty = 0;
+        g_run_drew = 1;
+    }
+    return g_shell_cancel;
 }
 
 static int detect_utf8(void) {
@@ -505,13 +549,79 @@ static int ask_lines(const ToolAsk *ask) {
     return n;
 }
 
-static int perm_card_h(const App *a, int rows) {
+/* One wrapped row, in the same columns draw_slice uses. Returns 0 at the end
+ * and -1 for a byte draw_slice cannot render; callers reject on -1. */
+static int perm_wrap_next(const char *s, size_t len, size_t *off, int width) {
+    size_t i = *off;
+    if (i >= len) {
+        return 0;
+    }
+    int col = 0;
+    while (i < len) {
+        unsigned char ch = (unsigned char)s[i];
+        int n = 1;
+        int w = 1;
+        if (ch < 32 || ch >= 127) {
+            wchar_t wc;
+            n = utf8_next(s + i, len - i, &wc);
+            if (n <= 0) {
+                return -1;
+            }
+            if (wc == '\r') {
+                i += (size_t)n;
+                continue;
+            }
+            if (wc == '\t') {
+                w = 4 - (col % 4);
+            } else {
+                w = wcwidth(wc);
+                if (w < 0) {
+                    w = 1;
+                }
+            }
+        }
+        if (col > 0 && col + w > width) {
+            break;
+        }
+        col += w;
+        i += (size_t)n;
+    }
+    *off = i;
+    return 1;
+}
+
+static int perm_cmd_lines(const ToolAsk *ask, int width) {
+    size_t len = ask->text_len;
+    if (len > sizeof ask->text - 1) {
+        len = sizeof ask->text - 1;
+    }
+    size_t off = 0;
+    int lines = 0;
+    while (off < len && lines < 16) {
+        if (perm_wrap_next(ask->text, len, &off, width) <= 0) {
+            break;
+        }
+        lines++;
+    }
+    return lines;
+}
+
+static int perm_command_ask(const App *a) {
+    return a->tool_pending && a->perm_ask.action == TOOL_ACT_EXEC &&
+           a->perm_ask.kind == TOOL_ASK_COMMAND && a->perm_ask.text[0];
+}
+
+static int perm_card_h(const App *a, int rows, int cols) {
     if (rows < 11) {
         return PERM_CARD_MIN_H;
     }
-    if (a->tool_pending && a->perm_ask.action == TOOL_ACT_MUTATE &&
-        a->perm_ask.text[0]) {
-        int h = ask_lines(&a->perm_ask) + 6;
+    int mutate = a->tool_pending && a->perm_ask.action == TOOL_ACT_MUTATE &&
+                 a->perm_ask.text[0];
+    int command = perm_command_ask(a);
+    if (mutate || command) {
+        int width = cols - 7;
+        int h = mutate ? ask_lines(&a->perm_ask) + 6
+                       : perm_cmd_lines(&a->perm_ask, width) + 6;
         int maxh = rows - 5;
         if (maxh > 15) {
             maxh = 15;
@@ -524,8 +634,8 @@ static int perm_card_h(const App *a, int rows) {
     return PERM_CARD_H;
 }
 
-int chat_height(const App *a, int rows) {
-    int card_h = perm_card_h(a, rows);
+int chat_height(const App *a, int rows, int cols) {
+    int card_h = perm_card_h(a, rows, cols);
     int extra = a->tool_pending ? card_h - 3 : 0;
     int h = rows - 6 - status_rows(a) - extra;
     return h > 1 ? h : 1;
@@ -572,11 +682,9 @@ static void draw_status(App *a, int rows, int cols) {
             snprintf(more, sizeof more, "+%d", a->nqueued - 1);
             maxx = cols - 4 - (int)strlen(more);
         }
-        int endx = x;
         if (maxx >= x) {
             draw_slice(a, y, x, a->queued[0], 0, (int)strlen(a->queued[0]),
-                       maxx, a->color ? pair_attr(a, P_DIM) : 0, 0, 0, 0,
-                       &endx);
+                       maxx, a->color ? pair_attr(a, P_DIM) : 0, 0, 0, 0);
         }
         if (more[0]) {
             int mx = cols - 2 - (int)strlen(more);
@@ -653,15 +761,16 @@ static __attribute__((noinline, cold)) void perm_draw(App *a, int rows,
         return;
     }
     int px = 1;
-    int card_h = perm_card_h(a, rows);
+    int card_h = perm_card_h(a, rows, cols);
     int pad = card_h - PERM_CARD_MIN_H;
     int py = rows - 3 - card_h + 1;
     if (py < 1) {
         py = 1;
     }
     int mutate = a->perm_ask.action == TOOL_ACT_MUTATE;
-    int cy = mutate ? py : py + pad;
-    int y = cy + ((mutate && card_h >= PERM_CARD_H) ? 2 : 1);
+    int tall = mutate || perm_command_ask(a);
+    int cy = tall ? py : py + pad;
+    int y = cy + ((tall && card_h >= PERM_CARD_H) ? 2 : 1);
     int maxrows = card_h - 6;
     if (maxrows < 1) {
         maxrows = 1;
@@ -743,38 +852,47 @@ static __attribute__((noinline, cold)) void perm_draw(App *a, int rows,
                 at = pair_attr(a, P_PANEL_WARN);
             }
             draw_slice(a, y + 1 + r, x0 + 2, a->perm_ask.text + start, 0,
-                       end - start, maxx, at, 0, 0, 0, NULL);
+                       end - start, maxx, at, 0, 0, 0);
             start = end < len ? end + 1 : end;
         }
         if (hidden && maxrows >= 2) {
             char more[64];
             snprintf(more, sizeof more, "... (%d more lines)", plines - draw);
             draw_slice(a, y + 1 + draw, x0 + 2, more, 0, strlen(more), maxx,
-                       pair_attr(a, P_PANEL_DIM), 0, 0, 0, NULL);
+                       pair_attr(a, P_PANEL_DIM), 0, 0, 0);
         }
     } else {
         size_t args_cap = sizeof args;
         if (args_cap > (size_t)textw + 4) {
             args_cap = (size_t)textw + 4;
         }
-        int args_len;
-        if (a->perm_ask.kind != TOOL_ASK_PATH && a->perm_ask.text[0]) {
-            size_t n = a->perm_ask.text_len;
-            if (n >= args_cap) {
-                n = args_cap - 1;
+        if (a->perm_ask.kind == TOOL_ASK_COMMAND && a->perm_ask.text[0]) {
+            size_t len = a->perm_ask.text_len;
+            if (len > sizeof a->perm_ask.text - 1) {
+                len = sizeof a->perm_ask.text - 1;
             }
-            memcpy(args, a->perm_ask.text, n);
-            args[n] = '\0';
-            if (a->perm_ask.text_truncated && n + 3 < args_cap) {
-                memcpy(args + n, "...", 4);
-                n += 3;
+            size_t off = 0;
+            int row = 0;
+            while (off < len && row < maxrows) {
+                size_t next = off;
+                if (perm_wrap_next(a->perm_ask.text, len, &next, textw) <= 0) {
+                    a->perm_ask.text_truncated = 1;
+                    break;
+                }
+                draw_slice(a, y + 1 + row, x0 + 2, a->perm_ask.text,
+                           (int)off, (int)(next - off), maxx,
+                           pair_attr(a, P_PANEL_DIM), 0, 0, 0);
+                off = next;
+                row++;
             }
-            args_len = (int)n;
+            if (off < len) {
+                a->perm_ask.text_truncated = 1;
+            }
         } else {
-            args_len = (int)perm_args_text(a, call, args, args_cap);
+            int args_len = (int)perm_args_text(a, call, args, args_cap);
+            draw_slice(a, y + 1, x0 + 2, args, 0, args_len, maxx,
+                       pair_attr(a, P_PANEL_DIM), 0, 0, 0);
         }
-        draw_slice(a, y + 1, x0 + 2, args, 0, args_len, maxx,
-                   pair_attr(a, P_PANEL_DIM), 0, 0, 0, NULL);
     }
 
     int avail = maxx - x0 + 1;
@@ -785,7 +903,7 @@ static __attribute__((noinline, cold)) void perm_draw(App *a, int rows,
         labels[2] = "Always allow this session";
         gap = 2;
     }
-    int by = mutate ? py + 3 + maxrows : cy + 4;
+    int by = tall ? py + 3 + maxrows : cy + 4;
     int bx = x0;
     a->perm_btn_y = by;
     for (int i = 0; i < nbtn; i++) {

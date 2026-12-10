@@ -32,6 +32,9 @@ int jdoc_root(const JDoc *d);
 int jget(const JDoc *d, int obj, const char *key);
 int jlen(const JDoc *d, int arr);
 int jgeti(const JDoc *d, int arr, int index);
+/* Object key iteration: index 0..jkey_count()-1 -> key token. */
+int jkey_count(const JDoc *d, int obj);
+int jkey(const JDoc *d, int obj, int index);
 int jtype(const JDoc *d, int tok);
 int jstring(const JDoc *d, int tok, Buf *out);
 char *jstring_alloc(const JDoc *d, int tok);

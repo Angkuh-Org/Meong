@@ -17,6 +17,32 @@ prefix=${PREFIX:-/usr/local}
 LINK_NOTE=
 SPIN_PID=
 
+# Opt-in PGO. The caller's CFLAGS is captured before this script builds its
+# own baseline, so ambient flags are appended instead of silently discarded.
+USER_CFLAGS=${CFLAGS:-}
+PGO_MODE=${MEONG_PGO:-off}
+if [ -n "${MEONG_PGO_DIR+x}" ]; then
+    case "$MEONG_PGO_DIR" in
+        "" | /)
+            printf 'build.sh: MEONG_PGO_DIR must not be empty or /\n' >&2
+            exit 2
+            ;;
+    esac
+fi
+PGO_DIR=${MEONG_PGO_DIR:-build/pgo}
+case "$PGO_DIR" in
+    /*) ;;
+    *) PGO_DIR=$SELF_DIR/$PGO_DIR ;;
+esac
+case "$PGO_DIR" in
+    "$SELF_DIR" | "$SELF_DIR"/*) ;;
+    *)
+        printf 'build.sh: MEONG_PGO_DIR must stay inside %s\n' "$SELF_DIR" >&2
+        exit 2
+        ;;
+esac
+PGO_MANIFEST=$PGO_DIR/.meong-pgo.manifest
+
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
     PRETTY=1
     RESET=$(printf '\033[0m')
@@ -95,6 +121,18 @@ binary_size() {
     group_size "$(stat -c %s "$OUT" 2>/dev/null || printf '?')"
 }
 
+pgo_source_hash() {
+    find src tools/rulecheck.c tools/pgo-train.sh tests/python/bench_sse.py "$SELF" \
+        -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum |
+        sha256sum | cut -d' ' -f1
+}
+
+pgo_digest() {
+    [ -d "$PGO_DIR" ] || { printf 'none'; return 0; }
+    find "$PGO_DIR" -type f -print | LC_ALL=C sort | xargs -r sha256sum |
+        sha256sum | cut -d' ' -f1
+}
+
 install_binary() {
     install -d "$prefix/bin"
     install -m 0755 "$OUT" "$prefix/bin/meong"
@@ -114,6 +152,8 @@ usage() {
     printf '  %-13s %s\n' "CC / HOSTCC" "target / rulebook compiler (default: cc)"
     printf '  %-13s %s\n' "PREFIX" "install prefix (default: /usr/local)"
     printf '  %-13s %s\n' "MEONG_VERSION" "version string compiled into the binary"
+    printf '  %-13s %s\n' "MEONG_PGO" "off (default), generate, or use"
+    printf '  %-13s %s\n' "MEONG_PGO_DIR" "profile dir (default: build/pgo)"
     printf '  %-13s %s\n' "DEBUG" "non-empty: -O0 -g build with symbols"
     printf '  %-13s %s\n' "NO_COLOR" "non-empty: plain ASCII status lines"
     printf '\n%sexamples:%s\n' "$BOLD" "$RESET"
@@ -203,6 +243,19 @@ case "${1:-}" in
         ;;
 esac
 
+case "$PGO_MODE" in
+    off | generate | use) ;;
+    *)
+        printf 'build.sh: MEONG_PGO must be off, generate or use (got %s)\n' \
+            "$PGO_MODE" >&2
+        exit 2
+        ;;
+esac
+if [ "$PGO_MODE" != off ] && [ -n "${DEBUG:-}" ]; then
+    printf 'build.sh: DEBUG and MEONG_PGO=%s cannot be combined\n' "$PGO_MODE" >&2
+    exit 2
+fi
+
 mkdir -p "$BUILD"
 
 NC_CFLAGS=$(pkg-config --cflags ncursesw 2>/dev/null || true)
@@ -223,6 +276,9 @@ else
     CFLAGS="$CFLAGS -fno-asynchronous-unwind-tables -fno-unwind-tables"
     LDFLAGS="-s -Wl,-O1,--as-needed,--gc-sections"
 fi
+if [ -n "$USER_CFLAGS" ]; then
+    CFLAGS="$CFLAGS $USER_CFLAGS"
+fi
 
 # Prefer lld when the host provides it: faster links and smaller output.
 if command -v ld.lld >/dev/null 2>&1; then
@@ -232,20 +288,61 @@ fi
 
 SRCS=$(find src -name '*.c' ! -path 'src/rules/*' | sort)
 
+PGO_FLAGS=
+PGO_LDFLAGS=
+case "$PGO_MODE" in
+    generate)
+        rm -rf "$PGO_DIR"
+        mkdir -p "$PGO_DIR"
+        PGO_FLAGS="-fprofile-generate=$PGO_DIR -fprofile-prefix-path=$SELF_DIR"
+        PGO_LDFLAGS="$PGO_FLAGS"
+        ;;
+    use)
+        if [ ! -f "$PGO_MANIFEST" ]; then
+            printf 'build.sh: MEONG_PGO=use needs %s (run generate + train first)\n' \
+                "$PGO_MANIFEST" >&2
+            exit 1
+        fi
+        source_hash=$(pgo_source_hash)
+        if ! grep -Fqx "source: $source_hash" "$PGO_MANIFEST"; then
+            printf 'build.sh: PGO profile is stale: source tree changed\n' >&2
+            exit 1
+        fi
+        cc_line=$($CC --version 2>/dev/null | head -n 1 || true)
+        if ! grep -Fqx "cc: $cc_line" "$PGO_MANIFEST"; then
+            printf 'build.sh: PGO profile was trained with a different compiler\n' >&2
+            exit 1
+        fi
+        gcda_count=$(find "$PGO_DIR" -type f -name '*.gcda' | wc -l)
+        expected=$(printf '%s\n' "$SRCS" | wc -l)
+        if [ "$gcda_count" -ne "$expected" ]; then
+            printf 'build.sh: expected %s .gcda files in %s, found %s\n' \
+                "$expected" "$PGO_DIR" "$gcda_count" >&2
+            exit 1
+        fi
+        PGO_FLAGS="-fprofile-use=$PGO_DIR -fprofile-prefix-path=$SELF_DIR -Werror=missing-profile -Werror=coverage-mismatch"
+        PGO_LDFLAGS="-fprofile-use=$PGO_DIR -fprofile-prefix-path=$SELF_DIR"
+        ;;
+esac
+CFLAGS="${CFLAGS}${PGO_FLAGS:+ $PGO_FLAGS}"
+LDFLAGS="${LDFLAGS}${PGO_LDFLAGS:+ $PGO_LDFLAGS}"
+
 stamp_text() {
     # shellcheck disable=SC2086
     cc_ver=$($CC --version 2>/dev/null | head -n 1 || true)
     # shellcheck disable=SC2086
     host_ver=$($HOSTCC --version 2>/dev/null | head -n 1 || true)
-    printf 'cc: %s [%s]\nhostcc: %s [%s]\ncflags: %s\nldflags: %s\nnc-cflags: %s\nnc-libs: %s\nversion: %s\ndebug: %s\n' \
+    printf 'cc: %s [%s]\nhostcc: %s [%s]\ncflags: %s\nldflags: %s\nnc-cflags: %s\nnc-libs: %s\nversion: %s\ndebug: %s\npgo: %s %s %s\n' \
         "$CC" "$cc_ver" "$HOSTCC" "$host_ver" \
         "$CFLAGS" "$LDFLAGS" "$NC_CFLAGS" "$NC_LIBS" \
-        "${MEONG_VERSION:-}" "${DEBUG:-}"
+        "${MEONG_VERSION:-}" "${DEBUG:-}" \
+        "$PGO_MODE" "$PGO_DIR" "$(pgo_digest)"
 }
 
 STAMP_TEXT=$(stamp_text)
 
 needs_build() {
+    [ "$PGO_MODE" = generate ] && return 0
     [ -f "$OUT" ] || return 0
     [ -f "$STAMP" ] || return 0
     [ -x "$RULECHECK" ] || return 0
@@ -309,6 +406,18 @@ else
     spin_stop
     cat "$LOG" >&2
     report "$I_FAIL" '[x]' "$RED" failed "$OUT"
+    exit 1
+fi
+
+if [ "$PGO_MODE" = generate ]; then
+    {
+        printf 'source: %s\n' "$(pgo_source_hash)"
+        printf 'cc: %s\n' "$($CC --version 2>/dev/null | head -n 1 || true)"
+    } >"$PGO_MANIFEST"
+fi
+if [ "$PGO_MODE" != generate ] && grep -aq 'libgcov profiling error' "$OUT"; then
+    report "$I_FAIL" '[x]' "$RED" refused "instrumented binary"
+    printf 'build.sh: %s still carries libgcov runtime strings\n' "$OUT" >&2
     exit 1
 fi
 

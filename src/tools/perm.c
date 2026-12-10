@@ -393,6 +393,9 @@ enum PermDecision perm_decide(const PermPolicy *p, PermReq *r) {
     if (r->action == TOOL_ACT_MUTATE && (p->perms & PERM_NO_MUTATE)) {
         return PERM_DENY_MUTATE;
     }
+    if (r->action == TOOL_ACT_EXEC && (p->perms & PERM_NO_EXEC)) {
+        return PERM_DENY_EXEC;
+    }
 
     if (p->call_approved) {
         if (r->action == TOOL_ACT_MUTATE) {
@@ -412,6 +415,16 @@ enum PermDecision perm_decide(const PermPolicy *p, PermReq *r) {
                 p->approved->hash != r->ident->hash) {
                 return PERM_STALE;
             }
+        } else if (r->action == TOOL_ACT_EXEC) {
+            /* Fail closed: an exec approval without the command ticket the
+             * human saw is not an approval, and a changed hash is stale. */
+            if (!p->approved_cmd || !p->approved_cmd->valid || !r->cmd ||
+                !r->cmd->valid) {
+                return PERM_DENY;
+            }
+            if (p->approved_cmd->hash != r->cmd->hash) {
+                return PERM_STALE;
+            }
         }
         return PERM_ALLOW;
     }
@@ -429,9 +442,8 @@ enum PermDecision perm_decide(const PermPolicy *p, PermReq *r) {
         }
         return PERM_ASK;
     case TOOL_ACT_EXEC:
-        if (p->perms & (PERM_ALLOW_EXEC | PERM_SESSION_EXEC)) {
-            return PERM_ALLOW;
-        }
+        /* Always ask. --allow-exec and a session exec bit are parsed but
+         * inert: one approval is one command, never a standing grant. */
         return PERM_ASK;
     default:
         return PERM_DENY;
@@ -460,6 +472,9 @@ void perm_fill_ask(ToolAsk *ask, const PermReq *req) {
                               : (req->path ? req->path : ""));
     if (req->ident) {
         ask->ident = *req->ident;
+    }
+    if (req->cmd) {
+        ask->cmd = *req->cmd;
     }
     if (req->command) {
         ask->kind = TOOL_ASK_COMMAND;

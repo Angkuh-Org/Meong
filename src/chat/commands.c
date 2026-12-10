@@ -273,7 +273,7 @@ int slash_open_list_at(const App *a, int rows, int cols, int *idx, int cap) {
         return 0;
     }
     if (rows < UI_MIN_ROWS || cols < UI_MIN_COLS ||
-        chat_height(a, rows) < n + 2) {
+        chat_height(a, rows, cols) < n + 2) {
         return 0;
     }
     return n;

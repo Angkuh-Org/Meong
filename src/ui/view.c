@@ -761,8 +761,7 @@ static void clamp_slice(int *off, int *len, size_t text_len) {
 }
 
 int draw_slice(App *a, int y, int x, const char *s, int off, int len,
-               int maxx, int pair, int attr, unsigned mask, int md,
-               int *endx) {
+               int maxx, int pair, int attr, unsigned mask, int md) {
     int cx = x;
     int col = 0;
     int i = off;
@@ -850,9 +849,6 @@ int draw_slice(App *a, int y, int x, const char *s, int off, int len,
         cx += w;
         col += w;
         i += n;
-    }
-    if (endx) {
-        *endx = cx;
     }
     return cx;
 }
@@ -947,11 +943,11 @@ static int draw_fit(App *a, int y, int x, int maxx, const char *s, int len,
     }
     int endx = x;
     if (text_cells(s, len) <= room) {
-        draw_slice(a, y, x, s, 0, len, maxx, pair, attr, 0, 0, &endx);
+        endx = draw_slice(a, y, x, s, 0, len, maxx, pair, attr, 0, 0);
         return endx;
     }
     int cut = fit_bytes(s, len, room - 1);
-    draw_slice(a, y, x, s, 0, cut, maxx - 1, pair, attr, 0, 0, &endx);
+    endx = draw_slice(a, y, x, s, 0, cut, maxx - 1, pair, attr, 0, 0);
     wattrset(stdscr, (attr_t)pair | (attr_t)attr);
     mvaddstr(y, endx, a->unicode ? "…" : "~");
     return endx + 1;
@@ -1144,7 +1140,7 @@ static void draw_tool_box(App *a, int y, const RLine *l, Msg *m, int maxx) {
         mvaddstr(y, 5, sym_box_v(a));
         int pair = m->tool_state == TOOL_VIEW_ERR ? P_ERR : P_BASE;
         draw_slice(a, y, 7, m->text, l->off, l->len, maxx - 1,
-                   pair_attr(a, pair), 0, 0, 0, NULL);
+                   pair_attr(a, pair), 0, 0, 0);
         wattrset(stdscr, pair_attr(a, P_BORDER));
         mvaddstr(y, maxx, sym_box_v(a));
     }
@@ -1216,7 +1212,7 @@ static int fmt_turn_stats(App *a, int mi, char *out, size_t cap) {
 
 void draw_chat(App *a, int rows, int cols) {
     int y0 = 1;
-    int h = chat_height(a, rows);
+    int h = chat_height(a, rows, cols);
     a->chat_y0 = -1;
     a->chat_top = 0;
     a->chat_end = y0 + h;
@@ -1300,7 +1296,7 @@ void draw_chat(App *a, int rows, int cols) {
                 mvaddstr(y, 2, sym_dot(a));
             }
             draw_slice(a, y, x, a->msgs[l->msg].text, l->off, l->len, maxx,
-                       a->color ? pair_attr(a, P_NOTE) : 0, 0, 0, 0, &endx);
+                       a->color ? pair_attr(a, P_NOTE) : 0, 0, 0, 0);
             y++;
             continue;
         }
@@ -1327,8 +1323,7 @@ void draw_chat(App *a, int rows, int cols) {
                 wattrset(stdscr, pair_attr(a, P_FENCE));
                 mvaddstr(y, 4, " ");
                 draw_slice(a, y, 5, box, boff, blen, maxx,
-                           a->color ? pair_attr(a, P_FENCE) : 0, 0, 0, 0,
-                           NULL);
+                           a->color ? pair_attr(a, P_FENCE) : 0, 0, 0, 0);
             }
             y++;
             continue;
@@ -1401,9 +1396,9 @@ void draw_chat(App *a, int rows, int cols) {
             text_len = m->rlen;
         }
         clamp_slice(&off, &len, text_len);
-        draw_slice(a, y, tx, text, off, len, maxx,
-                   a->color ? pair_attr(a, text_pair) : 0, text_attr,
-                   l->style, m->role == ROLE_ASSISTANT, &endx);
+        endx = draw_slice(a, y, tx, text, off, len, maxx,
+                          a->color ? pair_attr(a, text_pair) : 0, text_attr,
+                          l->style, m->role == ROLE_ASSISTANT);
         if (l->cursor && m->streaming && a->follow) {
             int blink = ((long long)(now_sec() * 2)) & 1;
             if (blink && endx <= maxx - 1) {

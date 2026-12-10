@@ -143,6 +143,34 @@ int jlen(const JDoc *d, int arr) {
     return toks(d)[arr].size;
 }
 
+int jkey_count(const JDoc *d, int obj) {
+    if (obj < 0 || obj >= d->ntok || toks(d)[obj].type != JSMN_OBJECT) {
+        return 0;
+    }
+    return toks(d)[obj].size;
+}
+
+int jkey(const JDoc *d, int obj, int index) {
+    if (index < 0 || index >= jkey_count(d, obj)) {
+        return -1;
+    }
+    int end = jskip(d, obj);
+    int i = obj + 1;
+    int n = 0;
+    while (i < end && i < d->ntok) {
+        if (n == index) {
+            return i;
+        }
+        int value = i + 1;
+        if (value >= d->ntok) {
+            break;
+        }
+        i = jskip(d, value);
+        n++;
+    }
+    return -1;
+}
+
 int jgeti(const JDoc *d, int arr, int index) {
     if (index < 0 || index >= jlen(d, arr)) {
         return -1;

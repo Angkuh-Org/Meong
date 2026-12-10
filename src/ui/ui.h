@@ -170,12 +170,18 @@ static inline const char *sym_box_br(const App *a) {
 int ui_init(App *a);
 void ui_draw(App *a);
 
+/* Live-exec pump: cbreak + SIGINT while a child runs, Esc/ctrl-c cancel,
+ * KEY_RESIZE redraws. Nothing else is serviced. */
+void ui_run_begin(void);
+void ui_run_end(void);
+int ui_run_pump(void *ud);
+
 void backend_label(const char *model, char *out, size_t cap);
 int header_mid(char *buf, size_t cap, const char *mid, int midmax,
                int unicode);
 int chip_pair(const char *label);
 void fmt_elapsed(double sec, char *out, size_t cap);
-int chat_height(const App *a, int rows);
+int chat_height(const App *a, int rows, int cols);
 
 void draw_scrollbar(App *a, int y0, int h, int rows, int cols);
 void draw_splash(App *a, int y0, int h, int cols);
@@ -184,8 +190,7 @@ void layout_turn_start(App *a, int from);
 int chat_click(App *a, int y);
 void chat_toggle_fold(App *a);
 int draw_slice(App *a, int y, int x, const char *s, int off, int len,
-               int maxx, int pair, int attr, unsigned mask, int md,
-               int *endx);
+               int maxx, int pair, int attr, unsigned mask, int md);
 void panel_frame(App *a, int px, int py, int w, int h,
                  const char *title, int shadow);
 

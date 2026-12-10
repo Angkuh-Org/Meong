@@ -79,10 +79,8 @@ static void test_mask_matrix(const char *cwd, const char *inside,
                ((mask & 2u) ? PERM_ALLOW : PERM_ASK),
            label);
 
-        snprintf(label, sizeof label, "mask %u: exec %s", mask,
-                 (mask & 4u) ? "allows" : "asks");
-        ok(decide(cwd, perms, TOOL_ACT_EXEC, NULL, "/bin/true", 0) ==
-               ((mask & 4u) ? PERM_ALLOW : PERM_ASK),
+        snprintf(label, sizeof label, "mask %u: exec always asks", mask);
+        ok(decide(cwd, perms, TOOL_ACT_EXEC, NULL, "/bin/true", 0) == PERM_ASK,
            label);
     }
 }
@@ -110,8 +108,8 @@ static void test_session_bits(const char *cwd, const char *inside,
        "session mutate does not allow exec");
 
     ok(decide(cwd, PERM_SESSION_EXEC, TOOL_ACT_EXEC, NULL, "/bin/true", 0) ==
-           PERM_ALLOW,
-       "session exec allows exec");
+           PERM_ASK,
+       "session exec still asks");
     ok(decide(cwd, PERM_SESSION_EXEC, TOOL_ACT_READ, outside, NULL, 0) ==
            PERM_ASK,
        "session exec does not allow a read");
@@ -147,8 +145,11 @@ static void test_no_mutate(const char *cwd, const char *inside) {
            PERM_ALLOW,
        "no-mutate leaves an inside read alone");
     ok(decide(cwd, PERM_NO_MUTATE | PERM_ALLOW_EXEC, TOOL_ACT_EXEC, NULL,
-               "/bin/true", 0) == PERM_ALLOW,
-       "no-mutate leaves an allowed exec alone");
+               "/bin/true", 0) == PERM_ASK,
+       "allow-exec does not suppress the exec card");
+    ok(decide(cwd, PERM_NO_EXEC | PERM_ALLOW_EXEC, TOOL_ACT_EXEC, NULL,
+               "/bin/true", 0) == PERM_DENY_EXEC,
+       "no-exec outranks --allow-exec");
 }
 
 static void test_call_and_missing(const char *cwd, const char *outside) {
@@ -156,8 +157,24 @@ static void test_call_and_missing(const char *cwd, const char *outside) {
        "one-call approval allows an outside read");
     ok(decide(cwd, 0, TOOL_ACT_MUTATE, outside, NULL, 1) == PERM_DENY,
        "a mutation approval without a ticket is denied");
-    ok(decide(cwd, 0, TOOL_ACT_EXEC, NULL, "/bin/true", 1) == PERM_ALLOW,
-       "one-call approval allows exec");
+    CommandIdentity cmd = {.hash = 42, .valid = 1};
+    PermReq er = {.action = TOOL_ACT_EXEC, .tool = "shell",
+                  .command = "printf ok", .cmd = &cmd};
+    PermPolicy ep = {.cwd = cwd, .call_approved = 1, .approved_cmd = &cmd};
+    ok(perm_decide(&ep, &er) == PERM_ALLOW,
+       "one-call approval allows exec with the same ticket");
+    CommandIdentity other = {.hash = 43, .valid = 1};
+    ep.approved_cmd = &other;
+    ok(perm_decide(&ep, &er) == PERM_STALE,
+       "a changed command ticket is stale, not an allow");
+    ep.approved_cmd = NULL;
+    ok(perm_decide(&ep, &er) == PERM_DENY,
+       "an exec approval without a ticket is denied");
+    CommandIdentity none = {.valid = 0};
+    er.cmd = &none;
+    ep.approved_cmd = &cmd;
+    ok(perm_decide(&ep, &er) == PERM_DENY,
+       "an invalid command ticket is denied");
 
     ToolIdentity want = {.dev = 1, .ino = 2, .size = 3, .mtime_s = 4,
                          .mtime_ns = 5, .mode = 0640, .hash = 6, .valid = 1};
