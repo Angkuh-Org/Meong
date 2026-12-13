@@ -119,6 +119,7 @@ void picker_open(App *a) {
     a->pet_open = 0;
     a->model_open = 0;
     a->effort_open = 0;
+    a->mode_open = 0;
     a->picker_filter[0] = '\0';
     a->picker_filter_len = 0;
     a->picker_sel = 0;
@@ -159,11 +160,49 @@ static int effort_index(const App *a) {
 void effort_picker_open(App *a) {
     a->effort_open = 1;
     a->effort_sel = effort_index(a);
+    a->mode_open = 0;
     a->help_open = 0;
     a->picker_open = 0;
     a->pet_open = 0;
     a->model_open = 0;
     a->dirty = 1;
+}
+
+void mode_picker_open(App *a) {
+    a->mode_open = 1;
+    a->mode_sel = a->mode >= 0 && a->mode < MODE_COUNT ? a->mode
+                                                       : MEONG_MODE_DEFAULT;
+    a->effort_open = 0;
+    a->help_open = 0;
+    a->picker_open = 0;
+    a->pet_open = 0;
+    a->model_open = 0;
+    a->dirty = 1;
+}
+
+void mode_picker_close(App *a) {
+    a->mode_open = 0;
+    a->dirty = 1;
+}
+
+void mode_picker_move(App *a, int dir) {
+    int sel = a->mode_sel + dir;
+    if (sel < 0) {
+        sel = 0;
+    } else if (sel >= MODE_COUNT) {
+        sel = MODE_COUNT - 1;
+    }
+    if (sel != a->mode_sel) {
+        a->mode_sel = sel;
+        a->dirty = 1;
+    }
+}
+
+void mode_picker_accept(App *a) {
+    const char *choice = MODE_NAMES[a->mode_sel];
+    a->mode_open = 0;
+    a->dirty = 1;
+    set_mode(a, choice);
 }
 
 void effort_picker_close(App *a) {
@@ -222,6 +261,42 @@ void effort_picker_draw(App *a, int rows, int cols) {
             wattrset(stdscr, pair_attr(a, P_PANEL_ACCENT));
             mvaddstr(y, px + 2, "  ");
             mvaddstr(y, px + 4, effort_option(i));
+        }
+    }
+    a->cursor_on = 0;
+}
+
+void mode_picker_draw(App *a, int rows, int cols) {
+    int w = cols - 4;
+    if (w > 34) {
+        w = 34;
+    }
+    if (w < 30) {
+        return;
+    }
+    int h = MODE_COUNT + 2;
+    if (rows < h + 1) {
+        return;
+    }
+    int px = (cols - w) / 2;
+    int py = (rows - h) / 2;
+    panel_frame(a, px, py, w, h, " choose permission mode ", 1);
+    for (int i = 0; i < MODE_COUNT; i++) {
+        int y = py + 1 + i;
+        int sel = i == a->mode_sel;
+        if (sel) {
+            attr_t sa = a->color ? pair_attr(a, P_SEL) : (attr_t)A_REVERSE;
+            wattrset(stdscr, sa);
+            mvhline(y, px + 1, ' ', w - 2);
+            wattrset(stdscr, sa | A_BOLD);
+            mvaddstr(y, px + 2, a->unicode ? "› " : "> ");
+            mvaddstr(y, px + 4, MODE_NAMES[i]);
+        } else {
+            wattrset(stdscr, pair_attr(a, P_PANEL));
+            mvhline(y, px + 1, ' ', w - 2);
+            wattrset(stdscr, pair_attr(a, P_PANEL_ACCENT));
+            mvaddstr(y, px + 2, "  ");
+            mvaddstr(y, px + 4, MODE_NAMES[i]);
         }
     }
     a->cursor_on = 0;
@@ -378,6 +453,7 @@ void help_draw(App *a, int rows, int cols) {
         "  /models        refresh the gateway model list",
         "  /system [p]    show, set, or clear ('off') the system prompt",
         "  /effort [lvl]  pick or set the thinking effort",
+        "  /mode [m]      permission mode: default, Read-Only, RWE, or RWEE",
         "  /clear         forget the conversation",
         "  /retry         regenerate the last answer",
         "  /help          this panel",
@@ -395,6 +471,7 @@ void help_draw(App *a, int rows, int cols) {
         "  ctrl-l         redraw",
         "  ctrl-o/click   fold reasoning; f1 pets Meong",
         "  f2             model capabilities (or click the footer model)",
+        "  f3 / click     choose permission mode (or click its label)",
         "press any key to close",
     };
     int n = (int)(sizeof lines / sizeof lines[0]);

@@ -340,16 +340,29 @@ static void layout_reason(App *a, int mi) {
     }
 }
 
+static const char *tool_box_text(const App *a, int mi, size_t *len) {
+    const Msg *m = &a->msgs[mi];
+    const char *live = tool_live_peek(a, mi);
+    if (live && live[0]) {
+        *len = strlen(live);
+        return live;
+    }
+    *len = m->len;
+    return m->text ? m->text : "";
+}
+
 static void layout_tool(App *a, int mi) {
     Msg *m = &a->msgs[mi];
     line_push(a, RL_TOOL_HEAD, mi, 0, 0, 0);
-    if (m->tool_open && m->len > 0) {
+    size_t tlen = 0;
+    const char *text = tool_box_text(a, mi, &tlen);
+    if (m->tool_open && tlen > 0) {
         line_push(a, RL_TOOL_TOP, mi, 0, 0, 0);
         int w = a->layout_width - 5;
         if (w < 8) {
             w = 8;
         }
-        layout_block(a, mi, m->text, m->len, RL_TOOL_BODY, w);
+        layout_block(a, mi, text, tlen, RL_TOOL_BODY, w);
         line_push(a, RL_TOOL_BOT, mi, 0, 0, 0);
     }
     if (tool_is_last(a, m)) {
@@ -998,6 +1011,16 @@ static void tool_meta(const App *a, const Msg *m, char *out, size_t cap,
         }
         return;
     }
+    if (m->tool_state == TOOL_VIEW_RUN) {
+        const char *live = tool_live_peek(a, (int)(m - a->msgs));
+        *fold = live && live[0] != '\0';
+        if (t[0]) {
+            snprintf(out, cap, "running · %s", t);
+        } else {
+            snprintf(out, cap, "running");
+        }
+        return;
+    }
     int budget = a->layout_width / 3;
     if (budget < 14) {
         budget = 14;
@@ -1037,7 +1060,8 @@ static void draw_tool_head(App *a, int y, Msg *m, int maxx) {
     if (m->tool_state == TOOL_VIEW_ERR) {
         glyph = sym_tool_err(a);
         gp = P_ERR;
-    } else if (m->tool_state == TOOL_VIEW_ASK) {
+    } else if (m->tool_state == TOOL_VIEW_ASK ||
+               m->tool_state == TOOL_VIEW_RUN) {
         glyph = sym_tool_ask(a);
         gp = P_WAIT;
     }
@@ -1094,7 +1118,8 @@ static void draw_tool_head(App *a, int y, Msg *m, int maxx) {
         int mp = P_DIM;
         if (m->tool_state == TOOL_VIEW_ERR) {
             mp = P_ERR;
-        } else if (m->tool_state == TOOL_VIEW_ASK) {
+        } else if (m->tool_state == TOOL_VIEW_ASK ||
+                   m->tool_state == TOOL_VIEW_RUN) {
             mp = P_WAIT;
         }
         wattrset(stdscr, pair_attr(a, mp));
@@ -1139,7 +1164,10 @@ static void draw_tool_box(App *a, int y, const RLine *l, Msg *m, int maxx) {
     } else {
         mvaddstr(y, 5, sym_box_v(a));
         int pair = m->tool_state == TOOL_VIEW_ERR ? P_ERR : P_BASE;
-        draw_slice(a, y, 7, m->text, l->off, l->len, maxx - 1,
+        size_t tlen = 0;
+        const char *text = tool_box_text(a, l->msg, &tlen);
+        (void)tlen;
+        draw_slice(a, y, 7, text, l->off, l->len, maxx - 1,
                    pair_attr(a, pair), 0, 0, 0);
         wattrset(stdscr, pair_attr(a, P_BORDER));
         mvaddstr(y, maxx, sym_box_v(a));

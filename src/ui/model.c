@@ -90,6 +90,7 @@ void model_info_open(App *a) {
     a->help_open = 0;
     a->picker_open = 0;
     a->effort_open = 0;
+    a->mode_open = 0;
     a->dirty = 1;
 }
 

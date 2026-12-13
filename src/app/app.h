@@ -29,6 +29,18 @@
 #define EFFORT_COUNT 6
 extern const char *const EFFORT_LEVELS[EFFORT_COUNT];
 
+/* Permission modes shown in the footer: default asks, Read-Only
+ * (MEONG_MODE_YOLO) auto-allows outside-cwd reads, RWE also auto-allows
+ * mutate, RWEE also auto-allows exec. --no-mutate/--no-exec outrank all. */
+enum {
+    MEONG_MODE_DEFAULT = 0,
+    MEONG_MODE_YOLO = 1,
+    MEONG_MODE_RWE = 2,
+    MEONG_MODE_RWEE = 3,
+};
+#define MODE_COUNT 4
+extern const char *const MODE_NAMES[MODE_COUNT];
+
 enum {
     ROLE_USER,
     ROLE_ASSISTANT,
@@ -41,6 +53,7 @@ enum {
     TOOL_VIEW_OK,
     TOOL_VIEW_ERR,
     TOOL_VIEW_ASK,
+    TOOL_VIEW_RUN,
 };
 
 /* The retry button replays whichever request produced the error. */
@@ -108,7 +121,14 @@ typedef struct {
     double tool_sec;
     long tool_lines;
     size_t tool_bytes;
+    /* tool_live moved out of the value array (was a 256 B inline field
+     * inflating every Msg from 288 B to 544 B). It is display-only live
+     * tail text for the one running shell row; App.tool_live_rows holds
+     * one lazily allocated 256 B slot per message index, only for rows
+     * that ever showed a live tail. See tool_live_at() in app.h. */
 } Msg;
+
+#define TOOL_LIVE_CAP 256
 
 /* ui/view.c owns the layout row definition. */
 typedef struct RLine RLine;
@@ -139,6 +159,13 @@ typedef struct {
     Msg *msgs;
     int nmsg;
     int msgcap;
+    /* Bumped on transcript reset; background jobs from an older generation
+     * are killed instead of writing into recycled message rows. */
+    unsigned long long msg_gen;
+    /* Parallel live-tail slots, indexed like msgs[]; a slot is allocated
+     * on first use and freed when its row is released. NULL = no tail. */
+    char (*tool_live_rows)[TOOL_LIVE_CAP];
+    int tool_live_cap;
     char **models;
     ModelCaps *model_caps;
     int nmodels;
@@ -152,6 +179,8 @@ typedef struct {
     int pick_n;
     int effort_open;
     int effort_sel;
+    int mode_open;
+    int mode_sel;
     int help_open;
     int pet_open;
     int pet_count;
@@ -173,6 +202,11 @@ typedef struct {
     Buf stream_tool_id;
     Buf stream_tool_name;
     int streaming;
+    /* Foreground shell in flight: the tool chain is paused at this call and
+     * tui_run() ticks the job each iteration. tool_msg_idx/tool_call_pos
+     * locate its result row; shell_msg_idx caches it for the tick. */
+    void *shell_job;
+    int shell_msg_idx;
     int gen_idx;
     double gen_start;
     double last_anim;
@@ -196,6 +230,7 @@ typedef struct {
     ToolAsk perm_ask;
     unsigned base_perms;
     unsigned session_perms;
+    int mode; /* MEONG_MODE_*; set_mode() keeps PERM_YOLO_READ in sync */
     int tools_enabled;
     char stream_err[1024];
     int stream_failed;
@@ -219,6 +254,9 @@ typedef struct {
     int effort_y;
     int effort_x0;
     int effort_x1;
+    int mode_y;
+    int mode_x0;
+    int mode_x1;
     int model_open;
     int model_py0;
     int model_py1;
@@ -276,9 +314,23 @@ typedef struct {
     char models_warn[1024];
 } App;
 
+/* Live-tail slot for message idx (row must be a valid msgs[] index), or
+ * NULL when the row never showed a shell tail. Allocating variant for the
+ * tick writer; the const variant never allocates. */
+char *tool_live_at(App *a, int idx);
+const char *tool_live_peek(const App *a, int idx);
+
 /* A zeroed App carries effort == NULL; readers must go through this. */
 static inline const char *effort_str(const App *a) {
     return a->effort ? a->effort : "";
+}
+
+/* App.mode is always MEONG_MODE_*; anything else reads as default. */
+static inline const char *mode_str(const App *a) {
+    return MODE_NAMES[a->mode == MEONG_MODE_YOLO  ? MEONG_MODE_YOLO
+                        : a->mode == MEONG_MODE_RWE ? MEONG_MODE_RWE
+                        : a->mode == MEONG_MODE_RWEE ? MEONG_MODE_RWEE
+                                                      : MEONG_MODE_DEFAULT];
 }
 
 void *xcalloc(size_t n, size_t sz);
@@ -291,6 +343,7 @@ char *state_load_model(void);
 char *state_load_effort(void);
 void state_save_state(const char *model, const char *effort);
 const char *effort_canon(const char *s);
+const char *mode_canon(const char *s);
 
 void msgs_clear(App *a);
 void msg_release(Msg *m);

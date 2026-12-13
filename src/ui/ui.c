@@ -23,6 +23,7 @@
 #define C_SHADOW 234
 #define C_ERR 203
 #define C_WARN 208
+#define C_MODE 75
 
 /* one quadrant filled clockwise; wall-clock phase, and the modulo below is
  * the table length, so adding a frame cannot read past the array */
@@ -42,48 +43,6 @@ static void term_signal(int sig) {
     tool_kill_active();
     endwin();
     _exit(128 + sig);
-}
-
-/* --- live exec pump ------------------------------------------------- */
-static volatile sig_atomic_t g_shell_cancel;
-static int g_run_drew;
-
-static void run_sigint(int sig) {
-    (void)sig;
-    g_shell_cancel = 1;
-}
-
-void ui_run_begin(void) {
-    g_shell_cancel = 0;
-    g_run_drew = 0;
-    cbreak();
-    signal(SIGINT, run_sigint);
-}
-
-void ui_run_end(void) {
-    signal(SIGINT, SIG_DFL);
-    raw();
-}
-
-int ui_run_pump(void *ud) {
-    App *a = ud;
-    int ch;
-    wtimeout(stdscr, 0);
-    while ((ch = getch()) != ERR) {
-        if (ch == 3 || ch == 27) {
-            g_shell_cancel = 1;
-        } else if (ch == KEY_RESIZE) {
-            a->dirty = 1;
-        }
-    }
-    /* One draw removes the card; after that a clean frame is a no-op. The
-     * shell has no spinner, so redrawing 25x/s only burns cells. */
-    if (!g_run_drew || a->dirty) {
-        ui_draw(a);
-        a->dirty = 0;
-        g_run_drew = 1;
-    }
-    return g_shell_cancel;
 }
 
 static int detect_utf8(void) {
@@ -124,6 +83,7 @@ static void init_pairs(void) {
         init_pair(P_CHIP_OTHER, C_ACCENT, C_SURFACE);
         init_pair(P_ERR, C_ERR, C_BASE);
         init_pair(P_EFFORT, C_WARN, C_BASE);
+        init_pair(P_MODE, C_MODE, C_BASE);
     } else {
         init_pair(P_BASE, COLOR_WHITE, -1);
         init_pair(P_USER, COLOR_GREEN, -1);
@@ -156,6 +116,7 @@ static void init_pairs(void) {
         init_pair(P_CHIP_OTHER, COLOR_BLACK, COLOR_GREEN);
         init_pair(P_ERR, COLOR_RED, -1);
         init_pair(P_EFFORT, COLOR_YELLOW, -1);
+        init_pair(P_MODE, COLOR_BLUE, -1);
     }
 }
 
@@ -1082,7 +1043,7 @@ static void draw_footer(App *a, int rows, int cols, int slash) {
             hint = cols < 64 ? "up/down | enter"
                              : "up/down choose | enter complete | esc close";
         }
-    } else if (a->effort_open) {
+    } else if (a->effort_open || a->mode_open) {
         if (a->unicode) {
             hint = cols < 64 ? "↑↓ | enter | esc"
                              : "↑↓ choose | enter apply | esc keep";
@@ -1213,6 +1174,18 @@ static void draw_footer(App *a, int rows, int cols, int slash) {
         a->effort_y = my;
         a->effort_x0 = 1 + mw + gap;
         a->effort_x1 = a->effort_x0 + elen;
+        /* The mode is pinned to the right edge of this line, bold blue;
+         * it yields when the model/effort labels leave no room for it. */
+        const char *mod = mode_str(a);
+        int modlen = (int)strlen(mod);
+        int modx = cols - 1 - modlen;
+        if (modx >= a->effort_x1 + gap) {
+            wattrset(stdscr, pair_attr(a, P_MODE) | A_BOLD);
+            mvaddstr(my, modx, mod);
+            a->mode_y = my;
+            a->mode_x0 = modx;
+            a->mode_x1 = modx + modlen;
+        }
     }
 }
 
@@ -1236,6 +1209,9 @@ void ui_draw(App *a) {
     a->effort_y = -1;
     a->effort_x0 = -1;
     a->effort_x1 = -1;
+    a->mode_y = -1;
+    a->mode_x0 = -1;
+    a->mode_x1 = -1;
     a->model_py0 = -1;
     a->model_py1 = -1;
     a->model_px0 = -1;
@@ -1255,6 +1231,7 @@ void ui_draw(App *a) {
         a->help_open = 0;
         a->picker_open = 0;
         a->effort_open = 0;
+        a->mode_open = 0;
         a->pet_open = 0;
         a->model_open = 0;
         const char *msg = "terminal too small";
@@ -1283,6 +1260,8 @@ void ui_draw(App *a) {
         picker_draw(a, rows, cols);
     } else if (a->effort_open) {
         effort_picker_draw(a, rows, cols);
+    } else if (a->mode_open) {
+        mode_picker_draw(a, rows, cols);
     } else if (a->help_open) {
         help_draw(a, rows, cols);
     } else if (a->pet_open) {

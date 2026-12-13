@@ -59,7 +59,8 @@ void usage(FILE *out) {
             "  --no-nerd          plain brand, no Nerd Font icon\n"
             "  --no-mouse         disable mouse and touch input\n"
             "  --no-color         disable color\n"
-            "  --yolo             allow reads outside the working directory\n"
+            "  --mode MODE        permission mode: default, Read-Only, RWE, or RWEE\n"
+            "  --yolo             shorthand for --mode Read-Only\n"
             "  --allow-writes     allow mutating tools without a prompt\n"
             "  --no-exec          refuse the shell tool for this run\n"
             "  --no-mutate        refuse edit and write for this run\n"
@@ -143,6 +144,24 @@ int parse_args(int argc, char **argv, Options *o) {
             o->no_mouse = 1;
         } else if (strcmp(arg, "--no-color") == 0) {
             o->no_color = 1;
+        } else if (strcmp(arg, "--mode") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Meong: --mode needs a value\n");
+                return -1;
+            }
+            o->mode = mode_canon(argv[++i]);
+            if (!o->mode) {
+                fprintf(stderr,
+                        "Meong: --mode must be default, Read-Only, RWE, or RWEE\n");
+                return -1;
+            }
+        } else if (strncmp(arg, "--mode=", 7) == 0) {
+            o->mode = mode_canon(arg + 7);
+            if (!o->mode) {
+                fprintf(stderr,
+                        "Meong: --mode must be default, Read-Only, RWE, or RWEE\n");
+                return -1;
+            }
         } else if (strcmp(arg, "--yolo") == 0) {
             o->yolo = 1;
         } else if (strcmp(arg, "--allow-writes") == 0) {

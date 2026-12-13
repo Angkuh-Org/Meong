@@ -34,7 +34,7 @@ jobs:
             libncurses-dev pkg-config tmux lld
       - name: Check shell entrypoints
         run: |
-          sh -n build.sh tools/pgo-train.sh tests/test.sh install.sh
+          sh -n build.sh tools/pgo-train.sh tests/test.sh tests/lib/*.sh install.sh
           test -x build.sh
           test -x tools/pgo-train.sh
           test -x tests/test.sh

@@ -103,7 +103,12 @@ create-only and explicit overwrite, with a `create`/`overwrite` preview, a
 parent-anchored create identity, and a temp+fsync+`RENAME_NOREPLACE` publish
 (the keyed overwrite path is temp+fsync+rename); `shell.c` is the exec handler:
 one exact bash command, a command ticket, a scrubbed environment, a fixed
-900 s deadline, and a process-group kill. Every tool is
+900 s deadline, and a process-group kill. `tool_run_shell()` only starts the
+child and returns; the single foreground slot owns its pipe, bounded
+per-tick drain, tail and final envelope, collected by `shell_job_collect()`.
+`chat.c` pauses the tool chain at the shell call, ticks the job from
+`tui_run()`, paints the live tail into the tool row, and resumes the chain
+with the final result when the child settles. Every tool is
 registered with an action class in `tools.c`; `tool_execute()` resolves the
 top-level path for read/mutate, never for exec, denies a protected path, runs
 the prepare hook, then calls the gate before the handler. `perm.c` holds the

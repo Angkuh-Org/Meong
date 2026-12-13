@@ -42,6 +42,7 @@ enum {
     P_CHIP_OTHER,
     P_ERR,
     P_EFFORT,
+    P_MODE,
 };
 
 static inline attr_t pair_attr(const App *a, int pair) {
@@ -170,12 +171,6 @@ static inline const char *sym_box_br(const App *a) {
 int ui_init(App *a);
 void ui_draw(App *a);
 
-/* Live-exec pump: cbreak + SIGINT while a child runs, Esc/ctrl-c cancel,
- * KEY_RESIZE redraws. Nothing else is serviced. */
-void ui_run_begin(void);
-void ui_run_end(void);
-int ui_run_pump(void *ud);
-
 void backend_label(const char *model, char *out, size_t cap);
 int header_mid(char *buf, size_t cap, const char *mid, int midmax,
                int unicode);
@@ -205,6 +200,11 @@ void effort_picker_close(App *a);
 void effort_picker_move(App *a, int dir);
 void effort_picker_accept(App *a);
 void effort_picker_draw(App *a, int rows, int cols);
+void mode_picker_open(App *a);
+void mode_picker_close(App *a);
+void mode_picker_move(App *a, int dir);
+void mode_picker_accept(App *a);
+void mode_picker_draw(App *a, int rows, int cols);
 void help_draw(App *a, int rows, int cols);
 void pet_draw(App *a, int rows, int cols);
 void model_info_open(App *a);

@@ -442,8 +442,12 @@ enum PermDecision perm_decide(const PermPolicy *p, PermReq *r) {
         }
         return PERM_ASK;
     case TOOL_ACT_EXEC:
-        /* Always ask. --allow-exec and a session exec bit are parsed but
-         * inert: one approval is one command, never a standing grant. */
+        /* Always ask unless RWEE granted it; PERM_NO_EXEC was already
+         * checked above and outranks this bit. The command ticket was
+         * prepared and validated before this call. */
+        if (p->perms & PERM_ALLOW_EXEC) {
+            return PERM_ALLOW;
+        }
         return PERM_ASK;
     default:
         return PERM_DENY;
