@@ -272,8 +272,10 @@ if [ -n "${DEBUG:-}" ]; then
     LDFLAGS=""
 else
     # This C never unwinds; dropping .eh_frame buys back the space lost when
-    # hot helpers moved across translation units.
+    # hot helpers moved across translation units. No unwind tables also
+    # means no backtraces, so the frame pointer is dead weight too.
     CFLAGS="$CFLAGS -fno-asynchronous-unwind-tables -fno-unwind-tables"
+    CFLAGS="$CFLAGS -fomit-frame-pointer"
     LDFLAGS="-s -Wl,-O1,--as-needed,--gc-sections"
 fi
 if [ -n "$USER_CFLAGS" ]; then

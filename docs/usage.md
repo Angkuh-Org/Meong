@@ -17,8 +17,11 @@ in-app reference.
 | `ctrl-d` | quit on empty input |
 | `ctrl-l` | redraw |
 | `ctrl-o` | fold the last collapsible block (reasoning or tool) |
+| `/jobs` | show the running shell, if any |
+| `/killjob` | cancel the running shell |
 | `f1` / click `Meong` | pet the cat (live cat card) |
 | `f2` / click the model | show the model capability card |
+| `f3` / click the mode label | choose permission mode (`default`/`Read-Only`/`RWE`/`RWEE`) |
 | `up` / `down` | input history |
 | mouse wheel | scroll |
 | click / tap thinking or a tool row | expand or fold it |
@@ -51,6 +54,7 @@ first `enter`.
 | `/models` | refresh the gateway model list |
 | `/system [p]` | show, set, or clear (`off`) the system prompt |
 | `/effort [level]` | open the effort picker, or set a level directly |
+| `/mode [default\|Read-Only\|RWE\|RWEE]` | show or set the permission mode |
 | `/clear` | forget the conversation |
 | `/retry` | regenerate the last answer |
 | `/help` | help overlay |
@@ -91,23 +95,31 @@ protected paths, links, a foreign-owned or setuid/setgid target, a file that
 changed after the ask, and a create that would replace an existing file.
 `MEONG_NO_MUTATE=1` or `--no-mutate` refuses `edit` and `write` for the whole
 run; it outranks `--allow-writes`, a session grant, and a one-call approval.
-`--yolo` covers outside-cwd reads only and no longer reads a protected path
-(`.ssh`, `.git`, `.env`, `.paig`, …).
+The Read-Only mode (`--mode Read-Only`, `--mode yolo`, `--yolo`,
+`MEONG_MODE=Read-Only`, or `/mode Read-Only` in the TUI) covers outside-cwd
+reads only and no longer reads a protected path (`.ssh`, `.git`, `.env`,
+`.paig`, …). The RWE mode (accept **R**ead **W**rite **E**dit; `--mode RWE`,
+`MEONG_MODE=RWE`, or `/mode RWE`) also skips the card for `edit` and
+`write` in the working tree; `shell` still asks and `--no-mutate` still
+refuses mutate. The RWEE mode (read, write, edit, **e**xecute; `--mode
+RWEE`, `MEONG_MODE=RWEE`, or `/mode RWEE`) also skips the card for
+`shell`; `--no-exec` still refuses exec for the run. The active mode is
+shown bold blue at the right end of the footer model line.
 
-`shell` runs one exact command with `/bin/bash --noprofile --norc -c` after
-the card is approved. The card shows the command, the fixed working
-directory, and the 900 s timeout; it opens on Reject and has no Always. The
-command is capped at 511 bytes and must be one printable line (no newline,
-tab, ESC, or other C0/DEL byte); a command the card cannot show in full is
-reject-only. There is no sandbox: one approval executes arbitrary code as
-your uid, with your filesystem, network, and process access. `ctrl-c` or
-`Esc` during a live command kills its process group, settles the started
-call as `[interrupted after it started; outcome unknown - verify external
-state before retrying]`, settles later calls as `[interrupted by user]`, and
-stops the chain. `MEONG_NO_EXEC=1` or `--no-exec` refuses the
-tool for the whole run; `--no-mutate` does **not** stop a shell command from
-writing. Permission, protected paths, display details, and output bounds:
-[`tools.md`](tools.md).
+`shell` runs one exact command with `/bin/bash --noprofile --norc -c` in
+the foreground after the card is approved, and the model waits for its
+result. The card shows the command, the fixed working directory, and the
+900 s timeout; it opens on Reject and has no Always. The command is capped
+at 511 bytes and must be one printable line (no newline, tab, ESC, or other
+C0/DEL byte); a command the card cannot show in full is reject-only. The TUI
+stays live while it runs: the tool row streams a tail, scrolling and typing
+work, and Enter queues the next message. `ctrl-c` cancels the running
+command; `/jobs` and `/killjob` do the same from the composer. There is no
+sandbox: one approval executes arbitrary code as your uid,
+with your filesystem, network, and process access. `MEONG_NO_EXEC=1` or
+`--no-exec` refuses the tool for the whole run; `--no-mutate` does **not**
+stop a shell command from writing. Permission, protected paths, display
+details, and output bounds: [`tools.md`](tools.md).
 
 ## Configuration
 
@@ -122,6 +134,7 @@ writing. Permission, protected paths, display details, and output bounds:
 | `MEONG_ASCII` | force ASCII borders and symbols |
 | `MEONG_NO_NERD` | hide the Nerd Font cat and permission shield |
 | `MEONG_NO_MOUSE` | disable mouse and touch input |
+| `MEONG_MODE` | permission mode: `default`, `Read-Only`, `RWE`, or `RWEE` |
 | `MEONG_YOLO` | allow reads outside the working directory (not writes/exec) |
 | `MEONG_ALLOW_WRITES` | allow mutating tools without a prompt |
 | `MEONG_NO_EXEC` | refuse the `shell` tool for the run; outranks every exec allow bit |
@@ -159,8 +172,14 @@ Model state and cache paths: [`models.md`](models.md).
   `/clear`. The newest user turn is kept whole even when it alone exceeds the
   budget, so the model always sees the current task and its tool results.
 - The footer is two lines: the hint with `ctx N%` and `cache N%` on the first,
+  the permission mode (`default`, `Read-Only`, `RWE`, or `RWEE`, bold blue)
+  at the
+  right end of
+  the second,
   the full model id on the second. Clicking the model opens the capability
-  card, same as `f2`. `cache -` means the gateway omitted
+  card, same as `f2`; clicking the mode label (or `f3`) opens the mode
+  picker (arrow keys choose, `enter` applies, `esc` keeps).
+  `cache -` means the gateway omitted
   `usage.prompt_tokens_details.cached_tokens`; `cache 0%` means it reported a
   real zero.
 - Each finished turn prints one `N tok | Xs` line at the bottom of its final

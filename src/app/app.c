@@ -18,6 +18,14 @@ const char *const EFFORT_LEVELS[EFFORT_COUNT] = {
     "off", "low", "medium", "high", "xhigh", "max",
 };
 
+const char *const MODE_NAMES[MODE_COUNT] = {"default", "Read-Only", "RWE", "RWEE"};
+
+/* Pre-lowered spellings for mode_canon (the effort_canon pattern): the old
+ * code rebuilt a lowered copy of MODE_NAMES[i] into a stack buffer on every
+ * call. Index-aligned with MODE_NAMES. */
+static const char *const MODE_LOWER[MODE_COUNT] = {"default", "read-only",
+                                                   "rwe", "rwee"};
+
 /* rejected: a leaf ASCII-fold compare measured 416 B / 0 B frame against
  * 384 B / 80 B here; this runs at startup and on an accepted pick only. */
 const char *effort_canon(const char *s) {
@@ -42,6 +50,35 @@ const char *effort_canon(const char *s) {
     for (int i = 0; i < EFFORT_COUNT; i++) {
         if (strcmp(tmp, EFFORT_LEVELS[i]) == 0) {
             return EFFORT_LEVELS[i];
+        }
+    }
+    return NULL;
+}
+
+/* Same trim/fold as effort_canon; the result is a MODE_NAMES pointer.
+ * "yolo" stays as an accepted alias for the Read-Only mode. */
+const char *mode_canon(const char *s) {
+    if (!s) {
+        return NULL;
+    }
+    char tmp[16];
+    size_t n = 0;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    while (*s && n + 1 < sizeof tmp) {
+        tmp[n++] = (char)tolower((unsigned char)*s++);
+    }
+    while (n > 0 && (tmp[n - 1] == ' ' || tmp[n - 1] == '\t')) {
+        n--;
+    }
+    tmp[n] = '\0';
+    if (strcmp(tmp, "yolo") == 0 || strcmp(tmp, "readonly") == 0) {
+        return MODE_NAMES[MEONG_MODE_YOLO];
+    }
+    for (int i = 0; i < MODE_COUNT; i++) {
+        if (strcmp(tmp, MODE_LOWER[i]) == 0) {
+            return MODE_NAMES[i];
         }
     }
     return NULL;
@@ -88,9 +125,40 @@ char *cache_dir(void) {
     return xstrdup("/tmp/meong-cache");
 }
 
+char *tool_live_at(App *a, int idx) {
+    if (!a || idx < 0 || idx >= a->nmsg) {
+        return NULL;
+    }
+    if (idx >= a->tool_live_cap) {
+        int ncap = idx + 1;
+        char (*rows)[TOOL_LIVE_CAP] =
+            realloc(a->tool_live_rows, (size_t)ncap * sizeof *rows);
+        if (!rows) {
+            return NULL;
+        }
+        for (int i = a->tool_live_cap; i < ncap; i++) {
+            rows[i][0] = '\0';
+        }
+        a->tool_live_rows = rows;
+        a->tool_live_cap = ncap;
+    }
+    return a->tool_live_rows[idx];
+}
+
+const char *tool_live_peek(const App *a, int idx) {
+    if (!a || idx < 0 || idx >= a->tool_live_cap || !a->tool_live_rows) {
+        return NULL;
+    }
+    return a->tool_live_rows[idx];
+}
+
 void msgs_clear(App *a) {
+    a->msg_gen++;
     for (int i = 0; i < a->nmsg; i++) {
         msg_release(&a->msgs[i]);
+    }
+    for (int i = 0; i < a->tool_live_cap; i++) {
+        a->tool_live_rows[i][0] = '\0';
     }
     a->nmsg = 0;
     a->tool_round = 0;
@@ -100,6 +168,8 @@ void msgs_clear(App *a) {
     perm_ask_clear(&a->perm_ask);
     a->tool_call_pos = 0;
     a->tool_msg_idx = -1;
+    a->shell_job = NULL;
+    a->shell_msg_idx = -1;
     a->tool_overflow = 0;
     a->tool_over_mask = 0;
     a->stream_cause = STREAM_CAUSE_NONE;

@@ -35,14 +35,6 @@ enum {
  */
 typedef enum PermDecision (*ToolAuthorizeFn)(void *ud, PermReq *req);
 
-/*
- * Optional TUI pump for a live exec. Called from the handler's poll loop
- * about every 40 ms; returns non-zero to cancel the run. Attached only for
- * the tool that needs it, so read/edit/write pay nothing.
- */
-typedef int (*ToolPumpFn)(void *ud);
-void tool_set_pump(ToolPumpFn fn, void *ud);
-
 /* Best-effort SIGKILL of the live child group; signal-handler safe. */
 void tool_kill_active(void);
 

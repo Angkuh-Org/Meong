@@ -8,6 +8,7 @@ typedef struct {
     const char *model;
     const char *system;
     const char *effort;
+    const char *mode;
     const char *oneshot;
     int stream;
     int list_models;

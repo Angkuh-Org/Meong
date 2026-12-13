@@ -8,6 +8,7 @@
 #include "chat/chat.h"
 #include "chat/title.h"
 #include "cli/cli.h"
+#include "tools/shell.h"
 #include "ui/ui.h"
 
 static int env_true(const char *name) {
@@ -85,6 +86,7 @@ static void pet_meong(App *a) {
     a->help_open = 0;
     a->picker_open = 0;
     a->effort_open = 0;
+    a->mode_open = 0;
     a->model_open = 0;
     a->dirty = 1;
 }
@@ -202,6 +204,16 @@ static void handle_mouse(App *a) {
         a->dirty = 1;
         return;
     }
+    if (a->mode_open) {
+        if (up) {
+            mode_picker_move(a, -1);
+        }
+        if (down) {
+            mode_picker_move(a, 1);
+        }
+        a->dirty = 1;
+        return;
+    }
     if (a->model_open) {
         if (ev.bstate & BUTTON1_PRESSED) {
             int inside = a->model_py0 >= 0 && ev.y >= a->model_py0 &&
@@ -249,6 +261,11 @@ static void handle_mouse(App *a) {
         if (a->effort_y >= 0 && ev.y == a->effort_y &&
             ev.x >= a->effort_x0 && ev.x < a->effort_x1) {
             effort_picker_open(a);
+            return;
+        }
+        if (a->mode_y >= 0 && ev.y == a->mode_y && ev.x >= a->mode_x0 &&
+            ev.x < a->mode_x1) {
+            mode_picker_open(a);
             return;
         }
         if (a->model_y >= 0 && ev.y == a->model_y &&
@@ -315,6 +332,14 @@ static void handle_key(App *a, wint_t wch, int special) {
             model_info_open(a);
             return;
         }
+        if (wch == KEY_F(3)) {
+            if (a->mode_open) {
+                mode_picker_close(a);
+            } else {
+                mode_picker_open(a);
+            }
+            return;
+        }
         if (a->effort_open) {
             if (wch == KEY_UP || wch == KEY_LEFT) {
                 effort_picker_move(a, -1);
@@ -322,6 +347,16 @@ static void handle_key(App *a, wint_t wch, int special) {
                 effort_picker_move(a, 1);
             } else if (wch == KEY_ENTER) {
                 effort_picker_accept(a);
+            }
+            return;
+        }
+        if (a->mode_open) {
+            if (wch == KEY_UP || wch == KEY_LEFT) {
+                mode_picker_move(a, -1);
+            } else if (wch == KEY_DOWN || wch == KEY_RIGHT) {
+                mode_picker_move(a, 1);
+            } else if (wch == KEY_ENTER) {
+                mode_picker_accept(a);
             }
             return;
         }
@@ -432,6 +467,16 @@ static void handle_key(App *a, wint_t wch, int special) {
         }
         return;
     }
+    if (a->mode_open) {
+        if (wch == 27 || wch == 3) {
+            mode_picker_close(a);
+        } else if (wch == '\n' || wch == '\r') {
+            mode_picker_accept(a);
+        } else if (wch == '\t') {
+            mode_picker_move(a, 1);
+        }
+        return;
+    }
     if (wch == 3) {
         if (a->model_open) {
             a->model_open = 0;
@@ -444,6 +489,10 @@ static void handle_key(App *a, wint_t wch, int special) {
             a->dirty = 1;
         } else if (a->picker_open) {
             picker_close(a);
+        } else if (a->mode_open) {
+            mode_picker_close(a);
+        } else if (a->shell_job) {
+            chat_shell_cancel(a);
         } else if (a->streaming) {
             cancel_generation(a);
         } else {
@@ -554,7 +603,7 @@ static int tui_run(App *a) {
     a->dirty = 1;
     double last_draw = 0;
     while (!a->quit) {
-        wtimeout(stdscr, a->streaming ? 50 : 150);
+        wtimeout(stdscr, (a->streaming || a->shell_job) ? 50 : 150);
         wint_t wch = 0;
         int rc = wget_wch(stdscr, &wch);
         int had_key = 0;
@@ -577,6 +626,7 @@ static int tui_run(App *a) {
             }
         }
         title_tick(a);
+        chat_shell_tick(a);
         double now = now_sec();
         if (a->dirty && (had_key || now - last_draw >= 0.03)) {
             ui_draw(a);
@@ -660,8 +710,43 @@ static int tui_main(const Options *o) {
     }
     a.tools_enabled = 1;
     a.base_perms = 0;
-    if (o->yolo || env_true("MEONG_YOLO")) {
+    /* Mode precedence mirrors effort: --mode, then --yolo, then
+     * $MEONG_MODE, then $MEONG_YOLO. */
+    const char *mode_name = o->mode;
+    if (!mode_name && o->yolo) {
+        mode_name = MODE_NAMES[MEONG_MODE_YOLO];
+    }
+    if (!mode_name) {
+        const char *env_mode = getenv("MEONG_MODE");
+        if (env_mode && *env_mode) {
+            mode_name = mode_canon(env_mode);
+            if (!mode_name) {
+                fprintf(stderr,
+                        "Meong: MEONG_MODE must be default, Read-Only, RWE, or RWEE\n");
+                free(url);
+                free(a.cwd);
+                return 1;
+            }
+        }
+    }
+    if (!mode_name && env_true("MEONG_YOLO")) {
+        mode_name = MODE_NAMES[MEONG_MODE_YOLO];
+    }
+    a.mode = mode_name &&
+                     strcmp(mode_name, MODE_NAMES[MEONG_MODE_YOLO]) == 0
+                 ? MEONG_MODE_YOLO
+                 : mode_name &&
+                           strcmp(mode_name, MODE_NAMES[MEONG_MODE_RWE]) == 0
+                       ? MEONG_MODE_RWE
+                       : mode_name &&
+                                 strcmp(mode_name, MODE_NAMES[MEONG_MODE_RWEE]) == 0
+                             ? MEONG_MODE_RWEE
+                             : MEONG_MODE_DEFAULT;
+    if (a.mode != MEONG_MODE_DEFAULT) {
         a.base_perms |= PERM_YOLO_READ;
+    }
+    if (a.mode == MEONG_MODE_RWEE) {
+        a.base_perms |= PERM_ALLOW_EXEC;
     }
     if (o->allow_writes || env_true("MEONG_ALLOW_WRITES")) {
         a.base_perms |= PERM_ALLOW_WRITES;
@@ -673,6 +758,9 @@ static int tui_main(const Options *o) {
         a.base_perms |= PERM_NO_MUTATE;
     }
     a.session_perms = 0;
+    if (a.mode == MEONG_MODE_RWE || a.mode == MEONG_MODE_RWEE) {
+        a.session_perms |= PERM_SESSION_MUTATE;
+    }
     a.tool_call_approved = 0;
     a.perm_sel = 1;
 
@@ -729,6 +817,7 @@ static int tui_main(const Options *o) {
     buf_free(&a.stream_buf);
     buf_free(&a.stream_tool_id);
     buf_free(&a.stream_tool_name);
+    shell_jobs_reset();
     msgs_clear(&a);
     models_clear(&a);
     free(a.model);

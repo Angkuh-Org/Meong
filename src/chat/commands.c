@@ -8,6 +8,7 @@
 
 #include "api/api.h"
 #include "chat/title.h"
+#include "tools/shell.h"
 #include "ui/ui.h"
 
 static void note(App *a, const char *fmt, ...) {
@@ -50,6 +51,47 @@ void set_model(App *a, const char *id) {
     }
     note(a, "model %s", a->model);
     free(trimmed);
+    a->dirty = 1;
+}
+
+void set_mode(App *a, const char *arg) {
+    if (!arg || !*arg) {
+        note(a, "mode %s (default Read-Only RWE RWEE)", mode_str(a));
+        return;
+    }
+    const char *canon = mode_canon(arg);
+    if (!canon) {
+        note(a, "mode must be default, Read-Only, RWE, or RWEE");
+        return;
+    }
+    /* mode_canon returns a MODE_NAMES pointer by construction (the picker
+     * passes MODE_NAMES[sel] directly), so identify by address, not by
+     * three more strcmp calls. */
+    a->mode = canon == MODE_NAMES[MEONG_MODE_YOLO]
+                  ? MEONG_MODE_YOLO
+                  : canon == MODE_NAMES[MEONG_MODE_RWE]
+                        ? MEONG_MODE_RWE
+                        : canon == MODE_NAMES[MEONG_MODE_RWEE]
+                              ? MEONG_MODE_RWEE
+                              : MEONG_MODE_DEFAULT;
+    /* An explicit mode change is the whole read+mutate+exec grant: drop
+     * the session bits and the mode-owned base bits so the footer label
+     * never lies about the grant. The mutate grant rides
+     * PERM_SESSION_MUTATE, so --allow-writes and --no-mutate keep
+     * outranking it; the exec grant rides PERM_ALLOW_EXEC, which
+     * --no-exec outranks inside perm_decide. */
+    a->session_perms &= ~(unsigned)(PERM_SESSION_READ | PERM_SESSION_MUTATE);
+    a->base_perms &= ~(unsigned)(PERM_YOLO_READ | PERM_ALLOW_EXEC);
+    if (a->mode != MEONG_MODE_DEFAULT) {
+        a->base_perms |= PERM_YOLO_READ;
+    }
+    if (a->mode == MEONG_MODE_RWE || a->mode == MEONG_MODE_RWEE) {
+        a->session_perms |= PERM_SESSION_MUTATE;
+    }
+    if (a->mode == MEONG_MODE_RWEE) {
+        a->base_perms |= PERM_ALLOW_EXEC;
+    }
+    note(a, "mode %s", mode_str(a));
     a->dirty = 1;
 }
 
@@ -116,6 +158,8 @@ int retry_last(App *a) {
         note(a, "nothing to retry");
         return 0;
     }
+    shell_jobs_reset();
+    a->msg_gen++;
     for (int j = i + 1; j < a->nmsg; j++) {
         msg_release(&a->msgs[j]);
     }
@@ -125,6 +169,8 @@ int retry_last(App *a) {
     a->tool_call_approved = 0;
     a->tool_call_pos = 0;
     a->tool_msg_idx = -1;
+    a->shell_job = NULL;
+    a->shell_msg_idx = -1;
     a->follow = 1;
     a->new_below = 0;
     /* The streaming draw throttle would otherwise reuse rows that point at
@@ -148,6 +194,7 @@ void run_command(App *a, const char *cmdline) {
         a->help_open = 1;
         a->picker_open = 0;
         a->effort_open = 0;
+        a->mode_open = 0;
         a->pet_open = 0;
         a->model_open = 0;
         a->dirty = 1;
@@ -179,6 +226,7 @@ void run_command(App *a, const char *cmdline) {
             note(a, "system prompt set (%d bytes)", (int)strlen(arg));
         }
     } else if (strcmp(cmd, "clear") == 0) {
+        shell_jobs_reset();
         msgs_clear(a);
         title_reset(a);
     } else if (strcmp(cmd, "effort") == 0) {
@@ -187,8 +235,30 @@ void run_command(App *a, const char *cmdline) {
         } else {
             effort_picker_open(a);
         }
+    } else if (strcmp(cmd, "mode") == 0) {
+        if (arg && *arg) {
+            set_mode(a, arg);
+        } else {
+            mode_picker_open(a);
+        }
     } else if (strcmp(cmd, "retry") == 0) {
         retry_last(a);
+    } else if (strcmp(cmd, "jobs") == 0) {
+        ShellJob *j = (ShellJob *)a->shell_job;
+        pid_t pid = j ? shell_job_pid(j) : -1;
+        if (pid > 0) {
+            note(a, "shell: pid %ld running (%llu B, ctrl-c cancels)",
+                 (long)pid, shell_job_bytes(j));
+        } else {
+            note(a, "no shell running");
+        }
+    } else if (strcmp(cmd, "killjob") == 0) {
+        if (a->shell_job) {
+            chat_shell_cancel(a);
+            note(a, "shell cancelled");
+        } else {
+            note(a, "no shell running");
+        }
     } else {
         note(a, "unknown command: %s", cmd);
     }
@@ -203,8 +273,11 @@ static const SlashCmd CMDS[] = {
     SLASH_CMD("models", "", "refresh the gateway model list"),
     SLASH_CMD("system", "[p]", "show, set, or clear the system prompt"),
     SLASH_CMD("effort", "[level]", "set thinking effort"),
+    SLASH_CMD("mode", "[default|Read-Only|RWE|RWEE]", "set permission mode"),
     SLASH_CMD("clear", "", "forget the conversation"),
     SLASH_CMD("retry", "", "regenerate the last answer"),
+    SLASH_CMD("jobs", "", "show the running shell, if any"),
+    SLASH_CMD("killjob", "", "cancel the running shell"),
     SLASH_CMD("help", "", "this panel"),
     SLASH_CMD("quit", "", "leave Meong"),
 };
@@ -265,7 +338,7 @@ int slash_open_list_at(const App *a, int rows, int cols, int *idx, int cap) {
         return 0;
     }
     if (a->cmd_hide || a->picker_open || a->help_open || a->pet_open ||
-        a->model_open || a->effort_open || a->error_open) {
+        a->model_open || a->effort_open || a->mode_open || a->error_open) {
         return 0;
     }
     int n = slash_matches(a, idx, cap);

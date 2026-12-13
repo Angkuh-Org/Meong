@@ -79,8 +79,10 @@ static void test_mask_matrix(const char *cwd, const char *inside,
                ((mask & 2u) ? PERM_ALLOW : PERM_ASK),
            label);
 
-        snprintf(label, sizeof label, "mask %u: exec always asks", mask);
-        ok(decide(cwd, perms, TOOL_ACT_EXEC, NULL, "/bin/true", 0) == PERM_ASK,
+        snprintf(label, sizeof label, "mask %u: exec %s", mask,
+                 (mask & 4u) ? "allows" : "asks");
+        ok(decide(cwd, perms, TOOL_ACT_EXEC, NULL, "/bin/true", 0) ==
+               ((mask & 4u) ? PERM_ALLOW : PERM_ASK),
            label);
     }
 }
@@ -145,8 +147,10 @@ static void test_no_mutate(const char *cwd, const char *inside) {
            PERM_ALLOW,
        "no-mutate leaves an inside read alone");
     ok(decide(cwd, PERM_NO_MUTATE | PERM_ALLOW_EXEC, TOOL_ACT_EXEC, NULL,
-               "/bin/true", 0) == PERM_ASK,
-       "allow-exec does not suppress the exec card");
+               "/bin/true", 0) == PERM_ALLOW,
+       "RWEE exec grant suppresses the exec card");
+    ok(decide(cwd, 0, TOOL_ACT_EXEC, NULL, "/bin/true", 0) == PERM_ASK,
+       "exec still asks without a grant");
     ok(decide(cwd, PERM_NO_EXEC | PERM_ALLOW_EXEC, TOOL_ACT_EXEC, NULL,
                "/bin/true", 0) == PERM_DENY_EXEC,
        "no-exec outranks --allow-exec");

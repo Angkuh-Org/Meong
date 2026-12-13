@@ -25,10 +25,17 @@ void slash_close(App *a);
 
 void set_model(App *a, const char *id);
 void set_effort(App *a, const char *arg);
+void set_mode(App *a, const char *arg);
 void refresh_models(App *a);
 int retry_last(App *a);
 void run_command(App *a, const char *cmdline);
 
+/* Tick the foreground shell once; returns 1 while it is still running and
+ * the tool chain stays paused at its call. */
+int chat_shell_tick(App *a);
+/* Ask the foreground shell to stop (TERM, then KILL after the grace tick in
+ * chat_shell_tick). The chain settles as cancelled when it exits. */
+void chat_shell_cancel(App *a);
 int start_generation(App *a);
 int finish_generation(App *a, int ok);
 int resume_tool_calls(App *a, int allow, int allow_session);
